@@ -15,41 +15,29 @@ import {
 } from './formatters.js';
 import { formatSearchHtml } from './html-export.js';
 import { getVaultRoot } from '../core/paths.js';
+import { pushVaultData } from './git-sync.js';
 
 export async function handleSync(options: { agent?: AgentType; dryRun?: boolean; force?: boolean } = {}): Promise<void> {
   const db = new VaultDB();
   const syncer = new Syncer(db);
-
-  if (options.dryRun) {
-    console.log(pc.cyan('🔍 Analyzing local agent conversation histories (dry-run)...'));
+  try {
+    console.log(pc.cyan(options.dryRun
+      ? '🔍 Analyzing local agent conversation histories (dry-run)...'
+      : '🔄 Syncing conversation histories from local agents...'));
     const start = Date.now();
     const result = await syncer.sync(options);
     const duration = ((Date.now() - start) / 1000).toFixed(2);
 
-    console.log(formatSyncDryRun(result));
-    console.log(pc.dim(`\nDry run completed in ${duration}s.`));
+    if (options.dryRun) {
+      console.log(formatSyncDryRun(result));
+      console.log(pc.dim(`\nDry run completed in ${duration}s.`));
+      return;
+    }
+    const counts = Object.entries(result.agentCounts).map(([agent, count]) => `${agent}: ${count}`).join(', ');
+    console.log(pc.green(`✓ Synced ${result.addedOrUpdated} sessions in ${duration}s (${counts})`));
+  } finally {
     db.close();
-    return;
   }
-
-  console.log(pc.cyan('🔄 Syncing conversation histories from local agents...'));
-  const start = Date.now();
-  const result = await syncer.sync(options);
-  const duration = ((Date.now() - start) / 1000).toFixed(2);
-
-  console.log(
-    pc.green(
-      `✓ Synced ${result.addedOrUpdated} sessions in ${duration}s ` +
-        `(${pc.green(`pi: ${result.agentCounts.pi}`)}, ` +
-        `${pc.magenta(`opencode: ${result.agentCounts.opencode}`)}, ` +
-        `${pc.blue(`agy: ${result.agentCounts.agy}`)}, ` +
-        `${pc.yellow(`freebuff: ${result.agentCounts.freebuff}`)}, ` +
-        `${pc.cyan(`hermes: ${result.agentCounts.hermes || 0}`)}, ` +
-        `${pc.red(`codex: ${result.agentCounts.codex || 0}`)})`
-    )
-  );
-
-  db.close();
 }
 
 export function handleList(options: { agent?: string; machine?: string; workspace?: string; limit?: string }): void {
@@ -180,23 +168,20 @@ export async function handleReindex(): Promise<void> {
     }
   };
 
-  const { indexedCount, messageCount, errors } = await indexer.reindexAll({
-    onProgress: renderProgress,
-  });
-
-  if (isTty) {
-    process.stdout.write('\n');
+  try {
+    const result = await indexer.reindexAll({ onProgress: renderProgress });
+    if (isTty) process.stdout.write('\n');
+    if (result.errors > 0) {
+      const files = result.fileErrors.map(({ filePath, message }) => `  ${filePath}: ${message}`).join('\n');
+      throw new Error(`Reindex failed; previous index retained. Fix ${result.errors} file(s) and retry:\n${files}`);
+    }
+    const duration = ((Date.now() - start) / 1000).toFixed(2);
+    console.log(pc.green(
+      `✓ Re-indexed ${result.indexedCount.toLocaleString()} sessions (${result.messageCount.toLocaleString()} messages) in ${duration}s`
+    ));
+  } finally {
+    db.close();
   }
-
-  const duration = ((Date.now() - start) / 1000).toFixed(2);
-  console.log(
-    pc.green(
-      `✓ Re-indexed ${indexedCount.toLocaleString()} sessions (${messageCount.toLocaleString()} messages) in ${duration}s` +
-        (errors > 0 ? pc.yellow(` (${errors} errors)`) : '')
-    )
-  );
-
-  db.close();
 }
 
 export function handleStats(): void {
@@ -231,15 +216,7 @@ export async function handlePush(): Promise<void> {
 
   const vaultRoot = getVaultRoot();
   try {
-    execSync('git add data/', { cwd: vaultRoot, stdio: 'inherit' });
-    const status = execSync('git status --porcelain data/', { cwd: vaultRoot, encoding: 'utf-8' });
-    if (!status.trim()) {
-      console.log(pc.yellow('Everything up-to-date in data/. Nothing new to push.'));
-      return;
-    }
-
-    execSync(`git commit -m "sync(vault): ${machine.name} (${machine.id}) conversations at ${dateStr}"`, { cwd: vaultRoot, stdio: 'inherit' });
-    execSync('git push', { cwd: vaultRoot, stdio: 'inherit' });
+    pushVaultData(vaultRoot, `sync(vault): ${machine.name} (${machine.id}) conversations at ${dateStr}`);
     console.log(pc.green('✓ Successfully pushed conversations to remote repository!'));
   } catch (err: any) {
     console.error(pc.red(`Push failed: ${err.message}`));
@@ -283,7 +260,6 @@ export async function handleArchive(options: {
 
     if (res.archivedSessions === 0) {
       console.log(pc.yellow('No matching sessions found to archive.'));
-      db.close();
       return;
     }
 
@@ -311,6 +287,7 @@ export async function handleArchive(options: {
     }
   } catch (err: any) {
     console.error(pc.red(`Archive failed: ${err.message}`));
+    process.exitCode = 1;
   } finally {
     db.close();
   }
@@ -330,7 +307,7 @@ export async function handleUnarchive(sessionId: string): Promise<void> {
     console.log(`  • Re-indexed into local vault.db`);
   } catch (err: any) {
     console.error(pc.red(`Unarchive failed: ${err.message}`));
-    process.exit(1);
+    process.exitCode = 1;
   } finally {
     db.close();
   }
@@ -362,7 +339,6 @@ export async function handlePrune(options: {
 
     if (res.prunedSessions === 0) {
       console.log(pc.yellow('Everything is already lean! No oversized tool outputs found to prune.'));
-      db.close();
       return;
     }
 
@@ -378,6 +354,7 @@ export async function handlePrune(options: {
     );
   } catch (err: any) {
     console.error(pc.red(`Prune failed: ${err.message}`));
+    process.exitCode = 1;
   } finally {
     db.close();
   }

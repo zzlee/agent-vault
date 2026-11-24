@@ -217,8 +217,8 @@ Output:
 One-step automated synchronization:
 1. Runs `sync` to extract any newly created local agent sessions.
 2. Stages `data/` in Git.
-3. Commits with an informative machine identity timestamp.
-4. Pushes changes to the remote Git repository.
+3. Commits changes under `data/` only. Other staged files stay staged.
+4. Runs `git push` even when no new data was collected, so retrying after a network failure sends the existing commit.
 
 ```bash
 agent-vault push
@@ -238,6 +238,8 @@ agent-vault pull
 ### `agent-vault reindex`
 Rebuilds the local `.cache/vault.db` SQLite FTS5 database from the Git-tracked `data/sessions/` files. Useful after a manual `git pull` or branch checkout.
 
+Readers see the previous index until the complete rebuild succeeds. If a session file is invalid, the command identifies it and leaves the previous index available.
+
 ```bash
 agent-vault reindex
 ```
@@ -249,7 +251,10 @@ Starts the interactive Single-Page Web UI and fast REST API for human developer 
 - **Interactive Typeahead**: Debounced search (<50ms response on 250k+ messages) with instant local LRU caching.
 - **Facet Filters**: Instant filtering by agent (`pi`, `opencode`, `agy`, `freebuff`, `hermes`, `codex`), role (`user`, `assistant`, `tool`), machine, workspace, and date range.
 - **Conversation Inspector**: Full turn-by-turn chat history stream with markdown formatting, syntax highlighting, collapsible oversized tool logs, and one-click Markdown export.
+- **Navigation**: Open a result with the keyboard or bookmark a session link. On narrow screens the transcript gets its own full-width view; Back returns to the selected result.
 - **Completely Offline**: Zero external CDN or internet dependencies; works seamlessly in air-gapped dev environments.
+
+Open the UI at the server's own address. Both `web` and `serve` require same-origin browser requests; native CLI and MCP clients can connect without a browser Origin header.
 
 ```bash
 # Start Web UI on default port 3333 (http://127.0.0.1:3333)
@@ -287,6 +292,8 @@ As historical sessions accumulate over months of AI agent usage, `agent-vault` p
 
 #### `agent-vault archive`
 Moves older conversation sessions out of `data/sessions/` into `data/archive/<agent>/` and removes them from the active SQLite FTS5 search index.
+
+Archived sessions stay out of the active vault across `sync`, `sync --force`, and `push`. Source updates are saved in the archive; run `unarchive` to make a session searchable again. For `archive`, `unarchive`, and `prune`, a partial session ID must identify exactly one session; an exact ID takes precedence.
 
 ```bash
 # Preview sessions older than 90 days that would be archived

@@ -708,6 +708,26 @@ export function renderWebUiHtml(): string {
     .empty-icon { font-size: 2.8rem; }
     .empty-title { font-size: 1.15rem; font-weight: 700; color: var(--text-main); }
     .empty-desc { font-size: 0.85rem; max-width: 320px; line-height: 1.5; }
+    body { height: 100dvh; }
+    .workspace-layout, .viewer-pane { min-width: 0; min-height: 0; }
+    .result-card { text-align: left; font: inherit; color: inherit; flex-shrink: 0; }
+    :focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+    .session-header-bar, .session-action-btns { flex-wrap: wrap; }
+    .session-title-group { min-width: min(100%, 14rem); }
+    #viewer-workspace { overflow-wrap: anywhere; }
+    #back-results { display: none; }
+    @media (max-width: 800px) {
+      .header-stats { display: none; }
+      .sidebar-pane { width: 100% !important; min-width: 0; max-width: none; resize: none; }
+      .viewer-pane { display: none; }
+      body.viewing-session .sidebar-pane { display: none; }
+      body.viewing-session .viewer-pane { display: flex; }
+      #back-results { display: block; align-self: start; margin: .5rem .75rem; }
+      .session-header-bar { padding: .6rem .75rem; gap: .5rem; }
+      .session-title-group { flex-basis: 100%; }
+      .messages-stream-container { padding: .75rem; }
+      .pill, .sub-select, .sub-input, .page-btn, .btn-action { min-height: 32px; }
+    }
   </style>
 </head>
 <body>
@@ -730,7 +750,7 @@ export function renderWebUiHtml(): string {
       </div>
       <div class="stat-item">
         <span>Agents:</span>
-        <span class="stat-num" id="stat-agents">6</span>
+        <span class="stat-num" id="stat-agents">-</span>
       </div>
     </div>
 
@@ -746,7 +766,7 @@ export function renderWebUiHtml(): string {
       <div class="search-section">
         <div class="search-input-wrapper">
           <span class="search-icon-left">🔍</span>
-          <input type="text" id="search-input" class="search-input" placeholder="Search conversations across all agents..." autocomplete="off" autofocus />
+          <input type="text" id="search-input" class="search-input" aria-label="Search conversations" placeholder="Search conversations across all agents..." autocomplete="off" />
           <button id="search-clear" class="search-clear-btn" title="Clear search">×</button>
           <div id="search-spinner" class="search-spinner"></div>
         </div>
@@ -764,7 +784,7 @@ export function renderWebUiHtml(): string {
 
         <!-- Secondary Filters: Role, Machine, Workspace -->
         <div class="sub-filters-row">
-          <select id="role-filter" class="sub-select" title="Filter by role">
+          <select id="role-filter" class="sub-select" aria-label="Filter search matches by role" title="Enter search text to filter matches by role" disabled>
             <option value="">All Roles</option>
             <option value="user">User</option>
             <option value="assistant">Assistant</option>
@@ -776,13 +796,13 @@ export function renderWebUiHtml(): string {
             <option value="">All Machines</option>
           </select>
 
-          <input type="text" id="workspace-filter" class="sub-input" placeholder="Filter workspace..." />
+          <input type="text" id="workspace-filter" class="sub-input" aria-label="Filter by workspace" placeholder="Filter workspace..." />
         </div>
       </div>
 
       <!-- Results Meta & Pager -->
       <div class="results-meta-bar">
-        <span class="results-count" id="results-count-label">Loading sessions...</span>
+        <span class="results-count" id="results-count-label" role="status">Loading sessions...</span>
         <div class="pagination-mini" id="pagination-controls" style="display: none;">
           <button class="page-btn" id="page-prev" disabled>◀ Prev</button>
           <span id="page-indicator">1 / 1</span>
@@ -798,6 +818,7 @@ export function renderWebUiHtml(): string {
 
     <!-- Right Viewer Pane -->
     <main class="viewer-pane">
+      <button id="back-results" class="btn-action">← Back to results</button>
       <div class="session-header-bar" id="viewer-header" style="display: none;">
         <div class="session-title-group">
           <h2 class="session-title" id="viewer-title">-</h2>
@@ -857,6 +878,7 @@ export function renderWebUiHtml(): string {
       currentSessionData: null,
       lruCache: new Map(), // queryKey -> { data, timestamp }
       activeAbortController: null,
+      sessionController: null,
     };
 
     // DOM Elements
@@ -887,6 +909,8 @@ export function renderWebUiHtml(): string {
     const btnCopyId = document.getElementById('btn-copy-id');
     const btnExportMd = document.getElementById('btn-export-md');
     const themeToggle = document.getElementById('theme-toggle');
+    const compactView = window.matchMedia('(max-width: 800px)');
+    const backResults = document.getElementById('back-results');
 
     // Stats
     async function loadStats() {
@@ -894,16 +918,16 @@ export function renderWebUiHtml(): string {
         const res = await fetch('/api/stats');
         if (!res.ok) return;
         const data = await res.json();
+        document.getElementById('stat-agents').textContent = Object.keys(data.agents || {}).length;
         document.getElementById('stat-messages').textContent = (data.totalMessages || 0).toLocaleString();
         document.getElementById('stat-sessions').textContent = (data.totalSessions || 0).toLocaleString();
         
         if (data.machines) {
           const mList = Array.isArray(data.machines) ? data.machines : Object.keys(data.machines);
-          machineFilter.innerHTML = '<option value="">All Machines</option>' +
-            mList.map(m => {
-              const name = typeof m === 'object' ? (m.machineName || m.machineId) : m;
-              return \`<option value="\${name}">\${name}</option>\`;
-            }).join('');
+          for (const m of mList) {
+            const name = typeof m === 'object' ? (m.machineName || m.machineId) : m;
+            machineFilter.add(new Option(name, name));
+          }
         }
       } catch (err) {
         console.error('Failed to load stats:', err);
@@ -931,19 +955,26 @@ export function renderWebUiHtml(): string {
     }
 
     async function executeSearch() {
+      roleFilter.disabled = !state.query.trim();
+      roleFilter.title = roleFilter.disabled ? 'Enter search text to filter matches by role' : 'Filter search matches by role';
+      if (roleFilter.disabled) state.role = roleFilter.value = '';
       if (state.activeAbortController) {
         state.activeAbortController.abort();
       }
-      state.activeAbortController = new AbortController();
+      const controller = state.activeAbortController = new AbortController();
+      searchClear.style.display = state.query ? 'block' : 'none';
 
       const cacheKey = getCacheKey();
       if (state.lruCache.has(cacheKey)) {
+        searchSpinner.style.display = 'none';
         renderSearchResults(state.lruCache.get(cacheKey));
         return;
       }
 
       searchSpinner.style.display = 'block';
-      searchClear.style.display = state.query ? 'block' : 'none';
+      searchClear.style.display = 'none';
+      resultsCountLabel.textContent = 'Loading results…';
+      paginationControls.style.display = 'none';
 
       try {
         const params = new URLSearchParams();
@@ -962,6 +993,7 @@ export function renderWebUiHtml(): string {
 
         if (!res.ok) throw new Error('Search failed');
         const data = await res.json();
+        if (controller.signal.aborted || getCacheKey() !== cacheKey) return;
 
         // Put in LRU Cache (limit 40)
         if (state.lruCache.size > 40) {
@@ -973,9 +1005,14 @@ export function renderWebUiHtml(): string {
         renderSearchResults(data);
       } catch (err) {
         if (err.name === 'AbortError') return;
-        resultsContainer.innerHTML = \`<div class="empty-state"><div class="empty-title">Search Error</div><div class="empty-desc">\${err.message}</div></div>\`;
+        resultsCountLabel.textContent = 'Results unavailable';
+        resultsContainer.innerHTML = '<div class="empty-state"><div class="empty-title">Could not load results</div><button class="btn-action" id="retry-search">Try again</button></div>';
+        document.getElementById('retry-search').onclick = executeSearch;
       } finally {
-        searchSpinner.style.display = 'none';
+        if (!controller.signal.aborted) {
+          searchSpinner.style.display = 'none';
+          searchClear.style.display = state.query ? 'block' : 'none';
+        }
       }
     }
 
@@ -985,6 +1022,7 @@ export function renderWebUiHtml(): string {
     }, 200);
 
     function renderSearchResults(data) {
+      resultsContainer.scrollTop = 0;
       const items = data.results || data.sessions || [];
       state.totalCount = data.total || 0;
       state.totalPages = data.totalPages || 1;
@@ -1007,45 +1045,53 @@ export function renderWebUiHtml(): string {
       }
 
       if (items.length === 0) {
+        const filtered = state.query || state.agent || state.machine || state.workspace;
         resultsContainer.innerHTML = \`
           <div class="empty-state">
             <div class="empty-icon">🔍</div>
-            <div class="empty-title">No conversations found</div>
-            <div class="empty-desc">Try loosening your search keywords or clearing filters.</div>
+            <div class="empty-title">\${filtered ? 'No conversations match' : 'No sessions indexed yet'}</div>
+            <div class="empty-desc">\${filtered ? 'Try a different keyword or clear your filters.' : 'Run agent-vault sync to index local conversations, then refresh this page.'}</div>
+            \${filtered ? '<button class="btn-action" id="reset-search">Clear search and filters</button>' : ''}
           </div>\`;
+        if (filtered) document.getElementById('reset-search').onclick = () => {
+          state.query = searchInput.value = '';
+          state.workspace = workspaceFilter.value = '';
+          state.machine = machineFilter.value = '';
+          agentFilters.querySelector('[data-agent=""]').click();
+          searchInput.focus();
+        };
         return;
       }
 
       resultsContainer.innerHTML = items.map((item) => {
-        const isMatch = !!item.snippet;
-        const sessionId = isMatch ? item.sessionId : item.id;
-        const agent = item.agent || 'pi';
-        const title = item.title || '(untitled)';
+        const sessionId = item.sessionId || item.id;
+        const agent = escapeHtml(item.agent || 'pi');
+        const title = escapeHtml(item.title || '(untitled)');
         const dateStr = (item.updatedAt || '').replace('T', ' ').slice(0, 16);
         const workspace = item.workspace ? item.workspace.split('/').filter(Boolean).slice(-2).join('/') : '';
-        const role = item.role ? \`<span class="badge-role \${item.role}">\${item.role === 'thinking' ? '🧠 thinking' : item.role}</span>\` : '';
-        const matches = item.matchCount > 1 ? \`<span class="badge-role">\${item.matchCount} matches</span>\` : '';
+        const role = item.role ? \`<span class="badge-role \${escapeHtml(item.role)}">\${item.role === 'thinking' ? '🧠 thinking' : escapeHtml(item.role)}</span>\` : '';
+        const matches = item.matchCount > 1 ? \`<span class="badge-role">\${Number(item.matchCount)} matches</span>\` : '';
         const isSelected = state.activeSessionId === sessionId;
 
         return \`
-          <div class="result-card \${isSelected ? 'selected' : ''}" data-session-id="\${sessionId}">
-            <div class="card-top">
-              <div style="display:flex; align-items:center; gap:0.4rem;">
+          <button type="button" class="result-card \${isSelected ? 'selected' : ''}" aria-current="\${isSelected}" data-session-id="\${escapeHtml(sessionId)}">
+            <span class="card-top">
+              <span style="display:flex; align-items:center; gap:0.4rem;">
                 <span class="badge-agent \${agent}">\${agent}</span>
                 \${role}
                 \${matches}
-              </div>
-              <span class="card-date">\${dateStr}</span>
-            </div>
-            <div class="card-title">\${title}</div>
-            \${workspace ? \`<div class="card-workspace">📁 \${workspace}</div>\` : ''}
-            \${item.snippet ? \`<div class="card-snippet">\${item.snippet}</div>\` : ''}
-          </div>
+              </span>
+              <span class="card-date">\${escapeHtml(dateStr)}</span>
+            </span>
+            <span class="card-title">\${title}</span>
+            \${workspace ? \`<span class="card-workspace">📁 \${escapeHtml(workspace)}</span>\` : ''}
+            \${item.snippet ? \`<span class="card-snippet">\${escapeHtml(item.snippet).replaceAll('&lt;mark&gt;', '<mark>').replaceAll('&lt;/mark&gt;', '</mark>')}</span>\` : ''}
+          </button>
         \`;
       }).join('');
 
       // Auto-select first item if none active
-      if (!state.activeSessionId && items.length > 0) {
+      if (!compactView.matches && !location.hash && !state.activeSessionId && items.length > 0) {
         const firstId = items[0].sessionId || items[0].id;
         loadSession(firstId);
       }
@@ -1053,24 +1099,33 @@ export function renderWebUiHtml(): string {
 
     async function loadSession(sessionId) {
       if (!sessionId) return;
+      state.sessionController?.abort();
+      const controller = state.sessionController = new AbortController();
       state.activeSessionId = sessionId;
+      state.currentSessionData = null;
 
       // Update card selection highlight
       document.querySelectorAll('.result-card').forEach(card => {
         card.classList.toggle('selected', card.dataset.sessionId === sessionId);
+        card.setAttribute('aria-current', String(card.dataset.sessionId === sessionId));
       });
 
-      viewerHeader.style.display = 'flex';
-      messagesContainer.innerHTML = \`<div class="empty-state"><div class="search-spinner" style="display:block; width:28px; height:28px;"></div><div style="margin-top:1rem;">Loading conversation...</div></div>\`;
+      viewerHeader.style.display = 'none';
+      messagesContainer.scrollTop = 0;
+      messagesContainer.innerHTML = '<div class="empty-state" role="status">Loading conversation…</div>';
 
       try {
-        const res = await fetch(\`/api/sessions/\${encodeURIComponent(sessionId)}\`);
+        const res = await fetch(\`/api/sessions/\${encodeURIComponent(sessionId)}\`, { signal: controller.signal });
         if (!res.ok) throw new Error('Session not found');
         const data = await res.json();
+        if (controller.signal.aborted) return;
         state.currentSessionData = data;
+        viewerHeader.style.display = 'flex';
         renderSessionView(data);
       } catch (err) {
-        messagesContainer.innerHTML = \`<div class="empty-state"><div class="empty-title">Error</div><div class="empty-desc">\${err.message}</div></div>\`;
+        if (controller.signal.aborted) return;
+        messagesContainer.innerHTML = '<div class="empty-state"><div class="empty-title" role="alert">Could not load this conversation</div><button class="btn-action" id="retry-session">Try again</button></div>';
+        document.getElementById('retry-session').onclick = () => loadSession(sessionId);
       }
     }
 
@@ -1211,12 +1266,18 @@ export function renderWebUiHtml(): string {
       executeSearch();
     });
 
+    function updateAgentButtons() {
+      agentFilters.querySelectorAll('.pill').forEach(p => {
+        const selected = p.dataset.agent === state.agent;
+        p.classList.toggle('active', selected);
+        p.setAttribute('aria-pressed', String(selected));
+      });
+    }
     agentFilters.addEventListener('click', (e) => {
       const btn = e.target.closest('.pill');
       if (!btn) return;
-      agentFilters.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
       state.agent = btn.dataset.agent || '';
+      updateAgentButtons();
       state.page = 1;
       executeSearch();
     });
@@ -1239,10 +1300,42 @@ export function renderWebUiHtml(): string {
       executeSearch();
     }, 250));
 
+    function showRoute() {
+      const id = new URLSearchParams(location.hash.slice(1)).get('session');
+      document.body.classList.toggle('viewing-session', !!id);
+      if (id) {
+        loadSession(id);
+        if (compactView.matches) backResults.focus();
+      } else if (compactView.matches) {
+        (resultsContainer.querySelector('.selected') || searchInput).focus();
+      } else {
+        const first = resultsContainer.querySelector('.result-card');
+        if (first) loadSession(first.dataset.sessionId);
+      }
+    }
+
+    function returnToResults() {
+      if (history.state?.fromResults) history.back();
+      else {
+        history.replaceState(null, '', location.pathname + location.search);
+        showRoute();
+      }
+    }
+    backResults.addEventListener('click', returnToResults);
+    window.addEventListener('hashchange', showRoute);
+
     resultsContainer.addEventListener('click', (e) => {
       const card = e.target.closest('.result-card');
       if (card && card.dataset.sessionId) {
-        loadSession(card.dataset.sessionId);
+        const hash = '#' + new URLSearchParams({ session: card.dataset.sessionId });
+        if (location.hash !== hash) {
+          if (document.body.classList.contains('viewing-session')) {
+            history.replaceState(history.state, '', hash);
+          } else {
+            history.pushState({ fromResults: true }, '', hash);
+          }
+        }
+        showRoute();
       }
     });
 
@@ -1318,12 +1411,15 @@ export function renderWebUiHtml(): string {
 
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
-      if ((e.key === '/' || (e.ctrlKey && e.key === 'k')) && document.activeElement !== searchInput) {
+      const editing = e.target.matches?.('input, textarea, select, [contenteditable="true"]');
+      const inMobileSession = compactView.matches && document.body.classList.contains('viewing-session');
+      if (!inMobileSession && ((!editing && e.key === '/') || ((e.ctrlKey || e.metaKey) && e.key === 'k'))) {
         e.preventDefault();
         searchInput.focus();
         searchInput.select();
       } else if (e.key === 'Escape') {
-        if (document.activeElement === searchInput) {
+        if (inMobileSession) returnToResults();
+        else if (document.activeElement === searchInput) {
           searchInput.blur();
         }
       }
@@ -1336,6 +1432,9 @@ export function renderWebUiHtml(): string {
     }
 
     // Initial Load
+    updateAgentButtons();
+    if (location.hash) showRoute();
+    else if (!compactView.matches) searchInput.focus();
     loadStats();
     executeSearch();
   </script>

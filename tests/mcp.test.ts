@@ -29,6 +29,17 @@ describe('MCP Server (Streamable HTTP & SSE)', () => {
     assert.ok(data.endpoints.sse);
   });
 
+  it('rejects foreign origins before dispatching REST, MCP, or legacy SSE requests', async () => {
+    for (const [method, route] of [['GET', '/api/stats'], ['OPTIONS', '/mcp'], ['POST', '/mcp'], ['GET', '/sse'], ['POST', '/messages']]) {
+      const res = await fetch(`http://${host}:${port}${route}`, {
+        method,
+        headers: { Origin: 'https://other.example', ...(method === 'OPTIONS' && { 'Access-Control-Request-Method': 'POST' }) },
+      });
+      assert.equal(res.status, 403, `${method} ${route}`);
+      assert.equal(res.headers.get('access-control-allow-origin'), null);
+    }
+  });
+
   it('supports modern Streamable HTTP client (/mcp) with tools listing and execution', async () => {
     const client = new Client({ name: 'test-streamable-client', version: '1.0.0' }, { capabilities: {} });
     const transport = new StreamableHTTPClientTransport(new URL(`http://${host}:${port}/mcp`));

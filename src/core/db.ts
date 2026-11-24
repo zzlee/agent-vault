@@ -184,12 +184,6 @@ export class VaultDB {
     this.insertMsgStmt = this.db.prepare(`
       INSERT INTO messages (id, session_id, role, content, timestamp, step_index, has_tool_calls)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        role = excluded.role,
-        content = excluded.content,
-        timestamp = excluded.timestamp,
-        step_index = excluded.step_index,
-        has_tool_calls = excluded.has_tool_calls
     `);
 
     this.insertFtsStmt = this.db.prepare(`
@@ -202,24 +196,16 @@ export class VaultDB {
     this.db.exec(`
       DELETE FROM messages;
       DELETE FROM sessions;
-      DROP TABLE IF EXISTS search_fts;
-      DROP VIEW IF EXISTS message_view;
-      CREATE VIEW message_view AS
-      SELECT m.rowid AS rowid, s.title AS title, s.workspace AS workspace, m.content AS content
-      FROM messages m
-      JOIN sessions s ON s.id = m.session_id;
-
-      CREATE VIRTUAL TABLE search_fts USING fts5(
-        title,
-        workspace,
-        content,
-        content='message_view',
-        content_rowid='rowid',
-        tokenize = 'unicode61'
-      );
+      INSERT INTO search_fts(search_fts) VALUES('delete-all');
     `);
-    this.deleteFtsStmt = undefined;
-    this.insertFtsStmt = undefined;
+  }
+
+  /** Keep existing readers on the previous index until every replacement row is ready. */
+  public rebuildIndex(populate: () => void): void {
+    this.db.transaction(() => {
+      this.clearAll();
+      populate();
+    }).immediate();
   }
 
   private doInsertSessionContent(session: NormalizedSession, filePath?: string, isFresh: boolean = false): void {
@@ -322,7 +308,11 @@ export class VaultDB {
   public insertSessionsBatch(items: Array<{ session: NormalizedSession; filePath?: string }>, isFresh: boolean = true): void {
     const tx = this.db.transaction(() => {
       for (const item of items) {
-        this.doInsertSessionContent(item.session, item.filePath, isFresh);
+        try {
+          this.doInsertSessionContent(item.session, item.filePath, isFresh);
+        } catch (cause) {
+          throw new Error(`Failed to index ${item.filePath ?? item.session.id}: ${cause instanceof Error ? cause.message : cause}`, { cause });
+        }
       }
     });
     tx();

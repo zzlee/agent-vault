@@ -97,12 +97,26 @@ describe('Web Server & REST API', () => {
   });
 
   test('returns stats at /api/stats', async () => {
-    const res = await fetch(`${baseUrl}/api/stats`);
+    const res = await fetch(`${baseUrl}/api/stats`, { headers: { Origin: baseUrl } });
     assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.headers.get('access-control-allow-origin'), null);
     const data = await res.json();
     assert.strictEqual(data.totalSessions, 1);
     assert.strictEqual(data.totalMessages, 3);
     assert.strictEqual(data.agents.pi, 1);
+  });
+
+  test('rejects foreign and opaque origins on API reads and preflights', async () => {
+    for (const origin of ['https://other.example', 'null', `${baseUrl}0`]) {
+      for (const method of ['GET', 'OPTIONS']) {
+        const res = await fetch(`${baseUrl}/api/sessions`, {
+          method,
+          headers: { Origin: origin, ...(method === 'OPTIONS' && { 'Access-Control-Request-Method': 'GET' }) },
+        });
+        assert.strictEqual(res.status, 403);
+        assert.strictEqual(res.headers.get('access-control-allow-origin'), null);
+      }
+    }
   });
 
   test('performs paged search at /api/search with highlights and filters', async () => {

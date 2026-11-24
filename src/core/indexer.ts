@@ -1,97 +1,114 @@
 import fs from 'node:fs';
-import fg from 'fast-glob';
+import path from 'node:path';
+import { z } from 'zod';
 import type { VaultDB } from './db.js';
 import type { NormalizedSession } from './types.js';
 import { getDataDir } from './paths.js';
 
+const id = z.string().min(1);
+const sessionSchema = z.object({
+  schema_version: z.literal('1.0'),
+  id,
+  agent: z.enum(['pi', 'opencode', 'agy', 'freebuff', 'hermes', 'codex']),
+  machine: z.object({ id, name: z.string(), hostname: z.string(), platform: z.string() }),
+  session: z.object({
+    native_id: id, title: z.string(), workspace: z.string().optional(),
+    created_at: id, updated_at: id,
+  }),
+  messages: z.array(z.object({
+    id, role: z.enum(['user', 'assistant', 'system', 'tool', 'thinking']),
+    content: z.string(), timestamp: z.string().optional(),
+    step_index: z.int().optional(), has_tool_calls: z.boolean().optional(),
+  })),
+});
+
 export interface ReindexProgress {
   current: number;
   total: number;
+  /** Messages processed so far; provisional until reindexAll returns successfully. */
   messageCount: number;
   session?: NormalizedSession;
 }
 
 export type ProgressCallback = (progress: ReindexProgress) => void;
-
 export interface ReindexOptions {
   onProgress?: ProgressCallback;
   batchSize?: number;
 }
+export interface ReindexResult {
+  indexedCount: number;
+  messageCount: number;
+  errors: number;
+  fileErrors: Array<{ filePath: string; message: string }>;
+}
+
+// Traverse strictly: a missing/unreadable directory must never look like an empty vault.
+function listFiles(dir: string, files: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) listFiles(file, files);
+    else if (entry.name.endsWith('.json') && (entry.isFile() || entry.isSymbolicLink())) files.push(file);
+    else if (entry.isSymbolicLink() && fs.statSync(file).isDirectory()) {
+      throw new Error(`Cannot rebuild from symlinked directory: ${file}`);
+    }
+  }
+  return files;
+}
+
+class InvalidInput extends Error {}
 
 export class Indexer {
-  private db: VaultDB;
-  private dataDir: string;
+  constructor(private db: VaultDB, private dataDir = getDataDir()) {}
 
-  constructor(db: VaultDB, dataDir?: string) {
-    this.db = db;
-    this.dataDir = dataDir || getDataDir();
-  }
-
-  async reindexAll(options?: ReindexOptions): Promise<{ indexedCount: number; messageCount: number; errors: number }> {
-    if (!fs.existsSync(this.dataDir)) {
-      return { indexedCount: 0, messageCount: 0, errors: 0 };
-    }
-
-    const files = await fg('**/*.json', {
-      cwd: this.dataDir,
-      absolute: true,
-    });
-
-    if (files.length === 0) {
-      this.db.clearAll();
-      return { indexedCount: 0, messageCount: 0, errors: 0 };
-    }
-
-    // Reset database completely for clean, full rebuild
-    this.db.clearAll();
-
+  async reindexAll(options: ReindexOptions = {}): Promise<ReindexResult> {
+    const batchSize = options.batchSize ?? 50;
+    if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new Error('batchSize must be a positive integer');
+    const files = listFiles(path.resolve(this.dataDir)).sort();
+    const fileErrors: ReindexResult['fileErrors'] = [];
     let indexedCount = 0;
     let messageCount = 0;
-    let errors = 0;
-    const batchSize = options?.batchSize || 50;
+    const seen = new Map<string, string>();
 
-    let currentBatch: Array<{ session: NormalizedSession; filePath: string }> = [];
-
-    const flushBatch = () => {
-      if (currentBatch.length === 0) return;
-      this.db.insertSessionsBatch(currentBatch, true);
-      currentBatch = [];
-    };
-
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      let currentSession: NormalizedSession | undefined;
-
-      try {
-        const raw = fs.readFileSync(file, 'utf-8');
-        const session = JSON.parse(raw) as NormalizedSession;
-        if (session && session.id && session.messages) {
-          currentSession = session;
-          currentBatch.push({ session, filePath: file });
-          indexedCount++;
-          messageCount += session.messages.length;
-
-          if (currentBatch.length >= batchSize) {
-            flushBatch();
+    try {
+      this.db.rebuildIndex(() => {
+        const batch: Array<{ session: NormalizedSession; filePath: string }> = [];
+        const flush = () => {
+          if (!batch.length) return;
+          this.db.insertSessionsBatch(batch);
+          indexedCount += batch.length;
+          batch.length = 0;
+        };
+        for (const [i, filePath] of files.entries()) {
+          let session: NormalizedSession | undefined;
+          try {
+            const input: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            const parsed = sessionSchema.safeParse(input);
+            if (!parsed.success) {
+              const issue = parsed.error.issues[0];
+              throw new Error(`${issue.path.join('.') || 'session'}: ${issue.message}`);
+            }
+            const previous = seen.get(parsed.data.id);
+            if (previous) throw new Error(`Duplicate session id (also in ${previous})`);
+            seen.set(parsed.data.id, filePath);
+            session = parsed.data;
+          } catch (error) {
+            fileErrors.push({ filePath, message: error instanceof SyntaxError ? 'Invalid JSON' : String(error) });
           }
+          if (session) {
+            messageCount += session.messages.length;
+            if (!fileErrors.length) batch.push({ session, filePath });
+            if (batch.length >= batchSize) flush();
+          }
+          options.onProgress?.({ current: i + 1, total: files.length, messageCount, session });
         }
-      } catch {
-        errors++;
-      }
-
-      if (options?.onProgress) {
-        options.onProgress({
-          current: i + 1,
-          total: files.length,
-          messageCount,
-          session: currentSession,
-        });
-      }
+        if (fileErrors.length) throw new InvalidInput();
+        flush();
+      });
+    } catch (error) {
+      if (!(error instanceof InvalidInput)) throw error;
+      return { indexedCount: 0, messageCount: 0, errors: fileErrors.length, fileErrors };
     }
-
-    flushBatch();
-    this.db.vacuum();
-
-    return { indexedCount, messageCount, errors };
+    return { indexedCount, messageCount, errors: 0, fileErrors };
   }
 }

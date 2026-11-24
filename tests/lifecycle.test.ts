@@ -99,6 +99,40 @@ describe('LifecycleManager (Archive, Unarchive, Prune, Vacuum)', () => {
     assert.throws(() => parseTimeCutoff('invalid-date-format'));
   });
 
+  it('rejects ambiguous and blank selectors before mutating any sessions', async () => {
+    for (const operation of [manager.archive.bind(manager), manager.prune.bind(manager)]) {
+      await assert.rejects(operation({ sessionId: 'pi_test_' }), /Ambiguous.*pi_test_old.*pi_test_recent/);
+      await assert.rejects(operation({ sessionId: ' ' }), /empty/);
+      await assert.rejects(operation({ sessionId: 'no_such_id' }), /not found/);
+    }
+    const archive = path.join(testArchiveDir, 'pi');
+    fs.mkdirSync(archive, { recursive: true });
+    const ids = ['primary', 'primary-extra'];
+    try {
+      for (const id of ids) {
+        fs.writeFileSync(path.join(archive, `${id}.json`), JSON.stringify({ ...mockSessionOld, id }));
+      }
+      await assert.rejects(manager.unarchive('prim'), /Ambiguous/);
+      assert.equal((await manager.unarchive('primary')).sessionId, 'primary');
+      assert.ok(fs.existsSync(path.join(archive, 'primary-extra.json')));
+    } finally {
+      fs.rmSync(path.join(testDataDir, 'pi', 'primary.json'), { force: true });
+      db.deleteSession('primary');
+      for (const id of ids) fs.rmSync(path.join(archive, `${id}.json`), { force: true });
+    }
+  });
+
+  it('reports prune write failures, preserving the file and cleaning up temporary files', async (t) => {
+    const dir = path.join(testDataDir, 'pi');
+    const file = path.join(dir, `${mockSessionOld.id}.json`);
+    const before = fs.readFileSync(file);
+    const filesBefore = fs.readdirSync(dir);
+    t.mock.method(fs, 'renameSync', () => { throw new Error('simulated rename failure'); });
+    await assert.rejects(manager.prune({ sessionId: mockSessionOld.id }), /simulated rename failure/);
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.deepEqual(fs.readdirSync(dir), filesBefore);
+  });
+
   it('prunes oversized tool outputs from older sessions without deleting user messages', async () => {
     // Dry run first
     const dryRes = await manager.prune({

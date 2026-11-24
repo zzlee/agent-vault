@@ -3,7 +3,8 @@ import path from 'node:path';
 import fg from 'fast-glob';
 import type { VaultDB } from './db.js';
 import type { NormalizedSession, AgentType } from './types.js';
-import { getDataDir, getArchiveDir, getDbPath } from './paths.js';
+import { getDataDir, getDbPath } from './paths.js';
+import { writeJsonAtomic } from './atomic-json.js';
 
 export interface ArchiveOptions {
   before?: string;
@@ -92,6 +93,21 @@ export function parseTimeCutoff(input: string): number {
   return parsed;
 }
 
+// Canonical session filenames are the full IDs, including the machine identifier.
+function selectFiles(files: string[], requested?: string): string[] {
+  if (requested === undefined) return files;
+  const needle = requested.trim();
+  if (!needle) throw new Error('Session ID must not be empty');
+  const id = (file: string) => path.basename(file, '.json');
+  const exact = files.filter(file => id(file) === needle);
+  const matches = exact.length ? exact : files.filter(file => id(file).includes(needle));
+  if (!matches.length) throw new Error(`Session matching "${needle}" was not found`);
+  if (matches.length > 1) {
+    throw new Error(`Ambiguous session ID "${needle}": ${matches.map(id).sort().join(', ')}`);
+  }
+  return matches;
+}
+
 export class LifecycleManager {
   private db: VaultDB;
   private dataDir: string;
@@ -100,7 +116,7 @@ export class LifecycleManager {
   constructor(db: VaultDB, dataDir?: string, archiveDir?: string) {
     this.db = db;
     this.dataDir = dataDir || getDataDir();
-    this.archiveDir = archiveDir || getArchiveDir();
+    this.archiveDir = archiveDir ?? path.join(path.dirname(this.dataDir), 'archive');
   }
 
   /**
@@ -110,10 +126,6 @@ export class LifecycleManager {
   public async archive(options: ArchiveOptions = {}): Promise<ArchiveResult> {
     const isDryRun = Boolean(options.dryRun);
     const cutoffMs = options.before ? parseTimeCutoff(options.before) : undefined;
-
-    if (!fs.existsSync(this.dataDir)) {
-      return { dryRun: isDryRun, archivedSessions: 0, archivedMessages: 0, sessions: [] };
-    }
 
     const globPattern = options.agent ? `${options.agent}/*.json` : '**/*.json';
     const files = await fg(globPattern, {
@@ -126,15 +138,11 @@ export class LifecycleManager {
       session: NormalizedSession;
     }> = [];
 
-    for (const file of files) {
+    for (const file of selectFiles(files, options.sessionId)) {
       try {
         const raw = fs.readFileSync(file, 'utf-8');
         const session = JSON.parse(raw) as NormalizedSession;
         if (!session || !session.id || !session.session) continue;
-
-        if (options.sessionId && session.id !== options.sessionId && !session.id.includes(options.sessionId)) {
-          continue;
-        }
 
         if (options.agent && session.agent !== options.agent) {
           continue;
@@ -148,8 +156,8 @@ export class LifecycleManager {
         }
 
         matchingSessions.push({ file, session });
-      } catch {
-        // Skip unreadable files
+      } catch (error) {
+        throw new Error(`Failed to read ${file}: ${error}`, { cause: error });
       }
     }
 
@@ -172,6 +180,7 @@ export class LifecycleManager {
         fs.mkdirSync(destAgentDir, { recursive: true });
         const destFile = path.join(destAgentDir, path.basename(file));
 
+        if (fs.existsSync(destFile)) throw new Error(`Archive destination already exists: ${destFile}`);
         fs.renameSync(file, destFile);
         this.db.deleteSession(session.id);
       }
@@ -198,14 +207,7 @@ export class LifecycleManager {
       absolute: true,
     });
 
-    const targetFile = files.find((f) => {
-      const base = path.basename(f, '.json');
-      return base === sessionId || base.includes(sessionId);
-    });
-
-    if (!targetFile) {
-      throw new Error(`Archived session with id matching "${sessionId}" was not found in ${this.archiveDir}`);
-    }
+    const [targetFile] = selectFiles(files, sessionId);
 
     const raw = fs.readFileSync(targetFile, 'utf-8');
     const session = JSON.parse(raw) as NormalizedSession;
@@ -214,6 +216,7 @@ export class LifecycleManager {
     fs.mkdirSync(destAgentDir, { recursive: true });
     const destFile = path.join(destAgentDir, path.basename(targetFile));
 
+    if (fs.existsSync(destFile)) throw new Error(`Active destination already exists: ${destFile}`);
     fs.renameSync(targetFile, destFile);
     this.db.upsertSession(session, destFile);
 
@@ -235,10 +238,6 @@ export class LifecycleManager {
     const maxToolChars = options.maxToolChars || 1500;
     const cutoffMs = options.olderThan ? parseTimeCutoff(options.olderThan) : parseTimeCutoff('30d');
 
-    if (!fs.existsSync(this.dataDir)) {
-      return { dryRun: isDryRun, scannedSessions: 0, prunedSessions: 0, prunedMessages: 0, bytesSaved: 0 };
-    }
-
     const globPattern = options.agent ? `${options.agent}/*.json` : '**/*.json';
     const files = await fg(globPattern, {
       cwd: this.dataDir,
@@ -250,15 +249,11 @@ export class LifecycleManager {
     let prunedMessages = 0;
     let bytesSaved = 0;
 
-    for (const file of files) {
+    for (const file of selectFiles(files, options.sessionId)) {
       try {
         const raw = fs.readFileSync(file, 'utf-8');
         const session = JSON.parse(raw) as NormalizedSession;
         if (!session || !session.id || !session.messages) continue;
-
-        if (options.sessionId && session.id !== options.sessionId && !session.id.includes(options.sessionId)) {
-          continue;
-        }
 
         if (options.agent && session.agent !== options.agent) {
           continue;
@@ -271,7 +266,7 @@ export class LifecycleManager {
         }
 
         scannedSessions++;
-        let sessionModified = false;
+        let modifiedMessages = 0;
 
         for (const msg of session.messages) {
           const isToolRole = msg.role === 'tool';
@@ -290,24 +285,30 @@ export class LifecycleManager {
 
               const diff = originalLength - truncatedContent.length;
               if (diff > 0) {
-                bytesSaved += diff;
-                prunedMessages++;
                 msg.content = truncatedContent;
-                sessionModified = true;
+                modifiedMessages++;
               }
             }
           }
         }
 
-        if (sessionModified) {
-          prunedSessions++;
+        if (modifiedMessages) {
+          const newSize = isDryRun
+            ? Buffer.byteLength(JSON.stringify(session, null, 2))
+            : writeJsonAtomic(file, session);
           if (!isDryRun) {
-            fs.writeFileSync(file, JSON.stringify(session, null, 2), 'utf-8');
-            this.db.upsertSession(session, file);
+            try {
+              this.db.upsertSession(session, file);
+            } catch (error) {
+              throw new Error(`Saved pruned JSON, but indexing failed: ${error}. Run agent-vault reindex.`, { cause: error });
+            }
           }
+          bytesSaved += Buffer.byteLength(raw) - newSize;
+          prunedSessions++;
+          prunedMessages += modifiedMessages;
         }
-      } catch {
-        // Skip unreadable files
+      } catch (error) {
+        throw new Error(`Failed to prune ${file}: ${error}`, { cause: error });
       }
     }
 

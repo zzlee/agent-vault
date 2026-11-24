@@ -13,6 +13,17 @@ export interface WebServerOptions {
   openBrowser?: boolean;
 }
 
+/** Browser clients must share this HTTP server's origin; native clients omit Origin. */
+export function rejectCrossOrigin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return false;
+  const host = req.headers.host?.toLowerCase().replace(/:80$/, '');
+  if (host && origin === `http://${host}`) return false;
+  res.writeHead(403, { 'Content-Type': 'text/plain' });
+  res.end('Forbidden origin');
+  return true;
+}
+
 function sendJson(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -23,9 +34,6 @@ function sendJson(
   const acceptEncoding = (req.headers['accept-encoding'] as string) || '';
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
 
   if (acceptEncoding.includes('gzip') && jsonStr.length > 1024) {
     res.setHeader('Content-Encoding', 'gzip');
@@ -40,9 +48,6 @@ function sendJson(
 export function createWebRequestHandler(db: VaultDB) {
   return async (req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> => {
     if (req.method === 'OPTIONS') {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
       res.writeHead(204);
       res.end();
       return true;
@@ -164,6 +169,7 @@ export async function startWebServer(options: WebServerOptions = {}): Promise<ht
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (rejectCrossOrigin(req, res)) return;
       const handled = await handler(req, res);
       if (!handled) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });

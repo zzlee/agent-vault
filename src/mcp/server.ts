@@ -10,7 +10,7 @@ import { VaultDB } from '../core/db.js';
 import { Syncer } from '../core/syncer.js';
 import type { AgentType } from '../core/types.js';
 
-import { createWebRequestHandler } from '../web/server.js';
+import { createWebRequestHandler, rejectCrossOrigin } from '../web/server.js';
 
 export interface McpServerOptions {
   port?: number;
@@ -334,11 +334,7 @@ export async function startMcpHttpServer(options: McpServerOptions = {}): Promis
   const webHandler = createWebRequestHandler(webDb);
 
   const httpServer = http.createServer(async (req, res) => {
-    // CORS headers supporting modern MCP Streamable HTTP and SSE
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, mcp-session-id, mcp-protocol-version, Accept');
-    res.setHeader('Access-Control-Expose-Headers', 'mcp-session-id, mcp-protocol-version');
+    if (rejectCrossOrigin(req, res)) return;
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);

@@ -10,6 +10,7 @@ import { CodexAdapter } from '../adapters/codex.js';
 import type { AgentType, NormalizedSession } from './types.js';
 import type { VaultDB } from './db.js';
 import { getDataDir } from './paths.js';
+import { writeJsonAtomic } from './atomic-json.js';
 
 export interface AgentSyncStats {
   newSessions: number;
@@ -35,11 +36,13 @@ export interface SyncResult {
 export class Syncer {
   private adapters: AgentAdapter[];
   private dataDir: string;
+  private archiveDir: string;
   private db: VaultDB;
 
-  constructor(db: VaultDB, dataDir?: string) {
+  constructor(db: VaultDB, dataDir?: string, archiveDir?: string) {
     this.db = db;
     this.dataDir = dataDir || getDataDir();
+    this.archiveDir = archiveDir ?? path.join(path.dirname(this.dataDir), 'archive');
     this.adapters = [
       new PiAdapter(),
       new OpenCodeAdapter(),
@@ -83,7 +86,7 @@ export class Syncer {
     };
 
     for (const adapter of targetAdapters) {
-      if (!adapter.isAvailable()) {
+      if (!(await adapter.isAvailable())) {
         continue;
       }
 
@@ -99,6 +102,22 @@ export class Syncer {
         const filePath = path.join(agentDir, `${id}.json`);
         if (fs.existsSync(filePath)) {
           existingMap.set(id, meta);
+        }
+      }
+
+      const archivedIds = new Set<string>();
+      const archiveAgentDir = path.join(this.archiveDir, adapter.name);
+      if (fs.existsSync(archiveAgentDir)) {
+        for (const entry of fs.readdirSync(archiveAgentDir, { withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const id = path.basename(entry.name, '.json');
+          const archivedPath = path.join(archiveAgentDir, entry.name);
+          if (fs.existsSync(path.join(agentDir, entry.name))) {
+            throw new Error(`Session exists in both active and archive directories: ${id}`);
+          }
+          const archived = JSON.parse(fs.readFileSync(archivedPath, 'utf8')) as NormalizedSession;
+          existingMap.set(id, { id, updatedAt: archived.session.updated_at, messageCount: archived.messages.length });
+          archivedIds.add(id);
         }
       }
 
@@ -118,10 +137,11 @@ export class Syncer {
 
       for (const session of sessions) {
         const fileName = `${session.id}.json`;
-        const filePath = path.join(agentDir, fileName);
+        const archived = archivedIds.has(session.id);
+        const filePath = path.join(archived ? archiveAgentDir : agentDir, fileName);
         const existing = existingMap.get(session.id);
         const prevCount = existing ? (existing.messageCount || 0) : 0;
-        const msgCount = session.messages.length || prevCount;
+        const msgCount = session.messages.length;
 
         details.totalSessions++;
         details.totalMessages += msgCount;
@@ -139,7 +159,7 @@ export class Syncer {
           isUpdated = true;
           deltaMsgs = Math.max(0, session.messages.length - prevCount);
         } else {
-          if (session.messages.length > prevCount || session.session.updated_at !== existing.updatedAt) {
+          if (session.messages.length !== prevCount || session.session.updated_at !== existing.updatedAt) {
             isUpdated = true;
             deltaMsgs = Math.max(0, session.messages.length - prevCount);
           }
@@ -162,10 +182,16 @@ export class Syncer {
 
         if (!isDryRun && (isNew || isUpdated)) {
           // Save structured JSON to data layer (git-tracked)
-          fs.writeFileSync(filePath, JSON.stringify(session, null, 2), 'utf-8');
+          writeJsonAtomic(filePath, session);
 
           // Upsert into SQLite FTS5 database (local search layer)
-          this.db.upsertSession(session, filePath);
+          if (!archived) {
+            try {
+              this.db.upsertSession(session, filePath);
+            } catch (error) {
+              throw new Error(`Saved ${filePath}, but indexing failed: ${error}. Run agent-vault reindex.`, { cause: error });
+            }
+          }
 
           addedOrUpdated++;
           agentCounts[adapter.name] = (agentCounts[adapter.name] || 0) + 1;
