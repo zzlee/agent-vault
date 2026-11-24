@@ -22,6 +22,7 @@ export interface AgentSyncStats {
 }
 
 export interface SyncResult {
+  archiveConflicts: string[];
   dryRun: boolean;
   addedOrUpdated: number;
   agentCounts: Record<string, number>;
@@ -61,6 +62,7 @@ export class Syncer {
       : this.adapters;
 
     let addedOrUpdated = 0;
+    const archiveConflicts = new Set<string>();
     let totalNewSessions = 0;
     let totalUpdatedSessions = 0;
     let totalUnchangedSessions = 0;
@@ -113,7 +115,8 @@ export class Syncer {
           const id = path.basename(entry.name, '.json');
           const archivedPath = path.join(archiveAgentDir, entry.name);
           if (fs.existsSync(path.join(agentDir, entry.name))) {
-            throw new Error(`Session exists in both active and archive directories: ${id}`);
+            archiveConflicts.add(id);
+            continue;
           }
           const archived = JSON.parse(fs.readFileSync(archivedPath, 'utf8')) as NormalizedSession;
           existingMap.set(id, { id, updatedAt: archived.session.updated_at, messageCount: archived.messages.length });
@@ -136,6 +139,7 @@ export class Syncer {
       };
 
       for (const session of sessions) {
+        if (archiveConflicts.has(session.id)) continue;
         const fileName = `${session.id}.json`;
         const archived = archivedIds.has(session.id);
         const filePath = path.join(archived ? archiveAgentDir : agentDir, fileName);
@@ -200,6 +204,7 @@ export class Syncer {
     }
 
     return {
+      archiveConflicts: [...archiveConflicts].sort(),
       dryRun: isDryRun,
       addedOrUpdated,
       agentCounts,

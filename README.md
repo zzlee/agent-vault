@@ -252,6 +252,7 @@ Starts the interactive Single-Page Web UI and fast REST API for human developer 
 - **Facet Filters**: Instant filtering by agent (`pi`, `opencode`, `agy`, `freebuff`, `hermes`, `codex`), role (`user`, `assistant`, `tool`), machine, workspace, and date range.
 - **Conversation Inspector**: Full turn-by-turn chat history stream with markdown formatting, syntax highlighting, collapsible oversized tool logs, and one-click Markdown export.
 - **Navigation**: Open a result with the keyboard or bookmark a session link. On narrow screens the transcript gets its own full-width view; Back returns to the selected result.
+- **On-demand transcripts**: The viewer requests 25 messages at a time. Messages longer than 4,096 characters show a preview with a full-text button; Markdown downloads include the entire conversation.
 - **Completely Offline**: Zero external CDN or internet dependencies; works seamlessly in air-gapped dev environments.
 
 Open the UI at the server's own address. Both `web` and `serve` require same-origin browser requests; native CLI and MCP clients can connect without a browser Origin header.
@@ -294,6 +295,8 @@ As historical sessions accumulate over months of AI agent usage, `agent-vault` p
 Moves older conversation sessions out of `data/sessions/` into `data/archive/<agent>/` and removes them from the active SQLite FTS5 search index.
 
 Archived sessions stay out of the active vault across `sync`, `sync --force`, and `push`. Source updates are saved in the archive; run `unarchive` to make a session searchable again. For `archive`, `unarchive`, and `prune`, a partial session ID must identify exactly one session; an exact ID takes precedence.
+
+If an older sync recreated an active copy, sync skips that ID and continues. Run `agent-vault archive-conflicts` for a read-only comparison. `agent-vault archive-conflicts --apply-identical` keeps the archive and removes the active file and index entry **only for byte-identical pairs**. Different copies are left for manual comparison.
 
 ```bash
 # Preview sessions older than 90 days that would be archived

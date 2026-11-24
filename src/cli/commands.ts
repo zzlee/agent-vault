@@ -14,7 +14,8 @@ import {
   formatSyncDryRun,
 } from './formatters.js';
 import { formatSearchHtml } from './html-export.js';
-import { getVaultRoot } from '../core/paths.js';
+import { getVaultRoot, getDataDir, getArchiveDir } from '../core/paths.js';
+import { inspectArchiveConflicts } from '../core/archive-conflicts.js';
 import { pushVaultData } from './git-sync.js';
 
 export async function handleSync(options: { agent?: AgentType; dryRun?: boolean; force?: boolean } = {}): Promise<void> {
@@ -26,6 +27,10 @@ export async function handleSync(options: { agent?: AgentType; dryRun?: boolean;
       : '🔄 Syncing conversation histories from local agents...'));
     const start = Date.now();
     const result = await syncer.sync(options);
+    if (result.archiveConflicts.length) {
+      console.warn(pc.yellow(`Skipped ${result.archiveConflicts.length} active/archive conflicts; both copies retained. ` +
+        `Run agent-vault archive-conflicts to inspect them.`));
+    }
     const duration = ((Date.now() - start) / 1000).toFixed(2);
 
     if (options.dryRun) {
@@ -37,6 +42,21 @@ export async function handleSync(options: { agent?: AgentType; dryRun?: boolean;
     console.log(pc.green(`✓ Synced ${result.addedOrUpdated} sessions in ${duration}s (${counts})`));
   } finally {
     db.close();
+  }
+}
+
+export function handleArchiveConflicts(options: { applyIdentical?: boolean }): void {
+  const db = options.applyIdentical ? new VaultDB() : undefined;
+  try {
+    const conflicts = inspectArchiveConflicts(getDataDir(), getArchiveDir(), db);
+    for (const { id, identical } of conflicts) {
+      console.log(`${identical ? 'identical' : 'different'}\t${id}`);
+    }
+    const identical = conflicts.filter(c => c.identical).length;
+    console.log(`${identical} identical (${db ? 'active copies removed' : 'preview only'}); ` +
+      `${conflicts.length - identical} different (both copies retained).`);
+  } finally {
+    db?.close();
   }
 }
 

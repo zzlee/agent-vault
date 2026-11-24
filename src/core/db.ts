@@ -122,6 +122,7 @@ export class VaultDB {
       CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);
       CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_session_order ON messages(session_id, step_index, timestamp);
       CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);
 
       CREATE VIEW IF NOT EXISTS message_view AS
@@ -798,7 +799,7 @@ export class VaultDB {
 
   public getSession(
     id: string,
-    options: { role?: string; noTools?: boolean } = {}
+    options: { role?: string; noTools?: boolean; window?: { offset: number; limit: number; preview?: boolean } } = {}
   ): { session: SessionSummary; messages: any[] } | null {
     const selectSessionSql = `
       SELECT 
@@ -820,30 +821,40 @@ export class VaultDB {
 
     if (!session) return null;
 
-    let msgSql = `
-      SELECT id, role, content, timestamp, step_index AS stepIndex, has_tool_calls AS hasToolCalls
-      FROM messages
-      WHERE session_id = ?
-    `;
+    let filter = `session_id = ?`;
     const msgParams: unknown[] = [session.id];
 
     if (options.role) {
       if (options.role.toLowerCase() === 'thinking') {
-        msgSql += ` AND (LOWER(role) = 'thinking' OR content LIKE '[Reasoning]%')`;
+        filter += ` AND (LOWER(role) = 'thinking' OR content LIKE '[Reasoning]%')`;
       } else {
-        msgSql += ` AND LOWER(role) = ?`;
+        filter += ` AND LOWER(role) = ?`;
         msgParams.push(options.role.toLowerCase());
       }
     }
     if (options.noTools) {
-      msgSql += ` AND LOWER(role) != 'tool'`;
+      filter += ` AND LOWER(role) != 'tool'`;
+      if (options.window) filter += ` AND substr(content, 1, 11) != '[Tool Call:'`;
     }
 
-    msgSql += ` ORDER BY step_index ASC, timestamp ASC`;
-
+    const order = ` ORDER BY step_index, timestamp, rowid`;
+    if (options.window) {
+      filter = `rowid IN (SELECT rowid FROM messages WHERE ${filter}${order} LIMIT ? OFFSET ?)`;
+      msgParams.push(options.window.limit, options.window.offset);
+    }
+    const body = options.window?.preview
+      ? `substr(content, 1, 4096) AS content, length(substr(content, 4097, 1)) > 0 AS truncated`
+      : `content`;
+    const msgSql = `SELECT id, role, ${body}, timestamp, step_index AS stepIndex, has_tool_calls AS hasToolCalls
+      FROM messages WHERE ${filter} ${order}`;
     const messages = this.db.prepare(msgSql).all(...msgParams);
 
     return { session, messages };
+  }
+
+  public getMessageBody(sessionId: string, messageId: string): { content: string } | undefined {
+    return this.db.prepare('SELECT content FROM messages WHERE session_id = ? AND id = ?')
+      .get(sessionId, messageId) as { content: string } | undefined;
   }
 
   /**

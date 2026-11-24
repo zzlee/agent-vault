@@ -7,6 +7,7 @@ import { VaultDB } from '../src/core/db.js';
 import { Syncer } from '../src/core/syncer.js';
 import { LifecycleManager } from '../src/core/lifecycle.js';
 import { PiAdapter } from '../src/adapters/pi.js';
+import { inspectArchiveConflicts } from '../src/core/archive-conflicts.js';
 import type { CollectOptions } from '../src/adapters/base.js';
 import type { NormalizedSession } from '../src/core/types.js';
 
@@ -60,4 +61,43 @@ it('sync keeps an archive out of the active index until explicitly restored', as
   await manager.unarchive('test_id');
   assert.equal(db.getSession(session.id)?.messages.length, 2);
   assert.equal((await syncer.sync({ agent })).totalUnchangedSessions, 1);
+});
+
+it('skips duplicate IDs even on forced sync; cleanup touches only identical copies', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-conflicts-'));
+  const db = new VaultDB(path.join(root, 'test.db'));
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const active = path.join(root, 'sessions'), archive = path.join(root, 'archive');
+  const make = (id: string, content: string): NormalizedSession => ({
+    schema_version: '1.0', id, agent: 'pi', machine: { id: 'm', name: 'm', platform: 'linux', hostname: 'm' },
+    session: { native_id: id, title: id, created_at: '2025-01-01', updated_at: '2025-01-01' },
+    messages: [{ id: '1', role: 'user', content }],
+  });
+  const file = (dir: string, id: string) => path.join(dir, 'pi', id + '.json');
+  for (const dir of [active, archive]) {
+    fs.mkdirSync(path.join(dir, 'pi'), { recursive: true });
+    for (const id of ['identical', 'different']) {
+      const session = make(id, id === 'identical' || dir === active ? 'one' : 'two');
+      fs.writeFileSync(file(dir, id), JSON.stringify(session));
+      if (dir === active) db.upsertSession(session);
+    }
+  }
+  t.mock.method(PiAdapter.prototype, 'isAvailable', () => true);
+  t.mock.method(PiAdapter.prototype, 'collect', async () => ['different', 'identical', 'new'].map(id => make(id, 'local')));
+  const syncer = new Syncer(db, active, archive);
+  for (const dryRun of [true, false]) {
+    const r = await syncer.sync({ agent: 'pi', force: true, dryRun });
+    assert.deepEqual(r.archiveConflicts, ['different', 'identical']);
+    assert.equal(r.totalNewSessions, 1);
+    assert.equal(!!db.getSession('new'), !dryRun);
+  }
+  assert.equal(inspectArchiveConflicts(active, archive).length, 2);
+  assert.ok(fs.existsSync(file(active, 'identical')));
+  inspectArchiveConflicts(active, archive, db);
+  assert.equal(fs.existsSync(file(active, 'identical')), false);
+  assert.equal(db.getSession('identical'), null);
+  assert.equal(fs.readFileSync(file(archive, 'identical'), 'utf8'), JSON.stringify(make('identical', 'one')));
+  assert.equal(fs.readFileSync(file(active, 'different'), 'utf8'), JSON.stringify(make('different', 'one')));
+  assert.equal(fs.readFileSync(file(archive, 'different'), 'utf8'), JSON.stringify(make('different', 'two')));
+  assert.equal(db.getSession('different')?.messages[0].content, 'one');
 });

@@ -161,6 +161,43 @@ describe('Web Server & REST API', () => {
     assert.strictEqual(res.status, 404);
   });
 
+  test('pages in stable order, limits previews, and downloads the complete transcript', async () => {
+    const id = 'pi_long_transcript';
+    const full = '長'.repeat(5000) + 'END';
+    const messages = Array.from({ length: 52 }, (_, i) => ({
+      id: `m${i}`, role: i === 1 ? 'tool' as const : 'assistant' as const,
+      content: i === 1 ? full : i === 2 ? '[Tool Call: demo]' : `turn ${i}`,
+    }));
+    const writer = new VaultDB(dbPath);
+    try {
+      writer.upsertSession({ ...mockSession, id, messages });
+      const url = `${baseUrl}/api/sessions/${id}`;
+      const first = await (await fetch(url + '?limit=25')).json();
+      assert.equal(first.messages.length, 25);
+      assert.equal(first.nextOffset, 25);
+      assert.equal(first.messages[1].content.length, 4096);
+      assert.ok(first.messages[1].truncated);
+      const bodyQuery = '?' + new URLSearchParams({ message: first.messages[1].id });
+      assert.equal((await (await fetch(url + bodyQuery)).json()).content, full);
+      assert.equal((await fetch(`${baseUrl}/api/sessions/${mockSession.id}${bodyQuery}`)).status, 404);
+      const second = await (await fetch(url + '?offset=25&limit=25')).json();
+      const last = await (await fetch(url + '?offset=50&limit=25')).json();
+      assert.equal(last.nextOffset, null);
+      assert.deepEqual([...first.messages, ...second.messages, ...last.messages].map(m => m.id),
+        messages.map(m => `${id}:${m.id}`));
+      const filtered = await (await fetch(url + '?limit=2&noTools=true')).json();
+      assert.deepEqual(filtered.messages.map((m: any) => m.content), ['turn 0', 'turn 3']);
+      assert.equal((await fetch(url + '?limit=101')).status, 400);
+      const exported = await fetch(url + '?format=markdown');
+      assert.match(exported.headers.get('content-disposition')!, /attachment/);
+      const md = await exported.text();
+      assert.ok(md.includes(full) && md.includes('[Tool Call: demo]') && md.includes('turn 51'));
+    } finally {
+      writer.deleteSession(id);
+      writer.close();
+    }
+  });
+
   test('lists workspaces at /api/workspaces', async () => {
     const res = await fetch(`${baseUrl}/api/workspaces`);
     assert.strictEqual(res.status, 200);

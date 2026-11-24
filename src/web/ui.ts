@@ -516,6 +516,11 @@ export function renderWebUiHtml(): string {
     }
 
     /* Messages Stream */
+    #transcript-pager:not([hidden]) {
+      display: flex; justify-content: center; align-items: center; gap: .75rem;
+      border-top: 1px solid var(--border); padding: .5rem; font-size: .85rem;
+    }
+    #transcript-pager button:disabled { cursor: default; opacity: .45; }
     .messages-stream-container {
       flex: 1;
       overflow-y: auto;
@@ -857,6 +862,11 @@ export function renderWebUiHtml(): string {
           <div class="empty-desc">Explore chat histories, tool executions, and solutions across all machines and agents.</div>
         </div>
       </div>
+      <nav id="transcript-pager" aria-label="Conversation pages" hidden>
+        <button class="btn-action" id="transcript-prev">← Previous</button>
+        <span role="status" id="transcript-range"></span>
+        <button class="btn-action" id="transcript-next">Next →</button>
+      </nav>
     </main>
   </div>
 
@@ -1097,7 +1107,14 @@ export function renderWebUiHtml(): string {
       }
     }
 
-    async function loadSession(sessionId) {
+    const transcriptPageSize = 25;
+    const pager = document.getElementById('transcript-pager');
+    const prevMessages = document.getElementById('transcript-prev');
+    const nextMessages = document.getElementById('transcript-next');
+    prevMessages.onclick = () => loadSession(state.activeSessionId, Math.max(0, state.currentSessionData.offset - transcriptPageSize));
+    nextMessages.onclick = () => loadSession(state.activeSessionId, state.currentSessionData.nextOffset);
+
+    async function loadSession(sessionId, offset = 0) {
       if (!sessionId) return;
       state.sessionController?.abort();
       const controller = state.sessionController = new AbortController();
@@ -1111,11 +1128,13 @@ export function renderWebUiHtml(): string {
       });
 
       viewerHeader.style.display = 'none';
+      pager.hidden = true;
       messagesContainer.scrollTop = 0;
       messagesContainer.innerHTML = '<div class="empty-state" role="status">Loading conversation…</div>';
 
       try {
-        const res = await fetch(\`/api/sessions/\${encodeURIComponent(sessionId)}\`, { signal: controller.signal });
+        const params = new URLSearchParams({ offset, limit: transcriptPageSize, noTools: state.hideTools });
+        const res = await fetch(\`/api/sessions/\${encodeURIComponent(sessionId)}?\${params}\`, { signal: controller.signal });
         if (!res.ok) throw new Error('Session not found');
         const data = await res.json();
         if (controller.signal.aborted) return;
@@ -1125,7 +1144,7 @@ export function renderWebUiHtml(): string {
       } catch (err) {
         if (controller.signal.aborted) return;
         messagesContainer.innerHTML = '<div class="empty-state"><div class="empty-title" role="alert">Could not load this conversation</div><button class="btn-action" id="retry-session">Try again</button></div>';
-        document.getElementById('retry-session').onclick = () => loadSession(sessionId);
+        document.getElementById('retry-session').onclick = () => loadSession(sessionId, offset);
       }
     }
 
@@ -1137,10 +1156,15 @@ export function renderWebUiHtml(): string {
       viewerMachine.textContent = s.machineName || s.machineId || 'local';
       viewerWorkspace.textContent = s.workspace || 'N/A';
       viewerDate.textContent = (s.updatedAt || '').replace('T', ' ').slice(0, 16);
-      viewerMsgCount.textContent = \`\${data.messages.length} msgs\`;
+      viewerMsgCount.textContent = \`\${s.messageCount} msgs\`;
+      pager.hidden = data.offset === 0 && data.nextOffset === null;
+      prevMessages.disabled = data.offset === 0;
+      nextMessages.disabled = data.nextOffset === null;
+      document.getElementById('transcript-range').textContent = data.messages.length
+        ? \`Messages \${data.offset + 1}–\${data.offset + data.messages.length}\` : 'No messages';
 
       const isToolMsg = (m) => m.role === 'tool' || (typeof m.content === 'string' && m.content.startsWith('[Tool Call:'));
-      const visibleMsgs = state.hideTools ? data.messages.filter(m => !isToolMsg(m)) : data.messages;
+      const visibleMsgs = data.messages;
 
       if (visibleMsgs.length === 0) {
         messagesContainer.innerHTML = \`<div class="empty-state"><div class="empty-title">No messages to display</div></div>\`;
@@ -1194,7 +1218,8 @@ export function renderWebUiHtml(): string {
                 \` : ''}
               </div>
             </div>
-            <div class="message-body" onclick="onMessageBodyClick(this)">\${bodyHtml}</div>
+             <div class="message-body" onclick="onMessageBodyClick(this)">\${bodyHtml}</div>
+             \${m.truncated ? \`<button class="btn-action" data-full-index="\${idx}">Load full message</button>\` : ''}
             \${isCollapsible ? \`
               <div class="msg-collapse-bar" onclick="toggleMessageCollapse(this.closest(\\\'.message-item\\\'))">
                 <span>▶ 展開完整內容 (\${lineCount} 行 / \${charCount.toLocaleString()} 字)</span>
@@ -1204,6 +1229,35 @@ export function renderWebUiHtml(): string {
         \`;
       }).join('');
     }
+
+    messagesContainer.addEventListener('click', async event => {
+      const button = event.target.closest('[data-full-index]');
+      if (!button) return;
+      const data = state.currentSessionData;
+      const m = data.messages[Number(button.dataset.fullIndex)];
+      const signal = state.sessionController.signal;
+      button.disabled = true;
+      button.textContent = 'Loading…';
+      try {
+        const res = await fetch('/api/sessions/' + encodeURIComponent(data.session.id) + '?' + new URLSearchParams({ message: m.id }), { signal });
+        if (!res.ok) throw new Error();
+        const { content } = await res.json();
+        if (signal.aborted) return;
+        const item = button.closest('.message-item');
+        const body = item.querySelector('.message-body');
+        // Full logs can be many MB: render one text node rather than parsing every line as Markdown.
+        body.textContent = content;
+        body.style.whiteSpace = 'pre-wrap';
+        item.classList.remove('is-collapsed');
+        item.querySelector('.msg-collapse-bar span').textContent = '▶ 展開完整內容';
+        button.remove();
+      } catch {
+        if (!signal.aborted) {
+          button.disabled = false;
+          button.textContent = 'Retry loading full message';
+        }
+      }
+    });
 
     window.toggleMessageCollapse = function(itemEl) {
       if (!itemEl || itemEl.dataset.collapsible !== 'true') return;
@@ -1371,7 +1425,7 @@ export function renderWebUiHtml(): string {
       const span = btnToggleTools.querySelector('span');
       if (span) span.textContent = state.hideTools ? '⚙️ Tools Hidden' : '⚙️ Tools';
       if (state.currentSessionData) {
-        renderSessionView(state.currentSessionData);
+        loadSession(state.activeSessionId);
       }
     });
 
@@ -1386,18 +1440,8 @@ export function renderWebUiHtml(): string {
     btnExportMd.addEventListener('click', () => {
       if (!state.currentSessionData) return;
       const s = state.currentSessionData.session;
-      let md = '# ' + s.title + '\\n\\n';
-      md += '- **ID:** \\x60' + s.id + '\\x60\\n';
-      md += '- **Agent:** \\x60' + s.agent + '\\x60\\n';
-      md += '- **Machine:** \\x60' + (s.machineName || s.machineId) + '\\x60\\n';
-      md += '- **Workspace:** \\x60' + (s.workspace || 'N/A') + '\\x60\\n\\n---\\n\\n';
-      for (const m of state.currentSessionData.messages) {
-        md += '### [' + m.role.toUpperCase() + '] ' + (m.timestamp ? '_(' + m.timestamp + ')_' : '') + '\\n\\n';
-        md += m.content + '\\n\\n---\\n\\n';
-      }
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      a.href = '/api/sessions/' + encodeURIComponent(s.id) + '?format=markdown';
       a.download = s.id + '.md';
       a.click();
     });

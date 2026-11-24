@@ -9,6 +9,7 @@ import {
   handlePush,
   handlePull,
   handleArchive,
+  handleArchiveConflicts,
   handleUnarchive,
   handlePrune,
   handleVacuum,
@@ -37,6 +38,12 @@ export function createCli(): Command {
         force: options.force,
       });
     });
+
+  program
+    .command('archive-conflicts')
+    .description('List sessions present in both the active vault and archive')
+    .option('--apply-identical', 'Keep archived copies and remove byte-identical active duplicates and their index entries')
+    .action(handleArchiveConflicts);
 
   program
     .command('list')
