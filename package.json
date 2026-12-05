@@ -33,7 +33,7 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "better-sqlite3": "^11.8.1",
+    "better-sqlite3": "^13.2.0",
     "cli-table3": "^0.6.5",
     "commander": "^13.1.0",
     "fast-glob": "^3.3.3",
@@ -50,7 +50,6 @@
     "node": ">=20.0.0"
   },
   "allowScripts": {
-    "better-sqlite3@11.10.0": true,
     "esbuild@0.28.2": true
   }
 }

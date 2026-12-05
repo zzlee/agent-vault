@@ -33,10 +33,11 @@ else
 fi
 
 # 2b. Ensure better-sqlite3 native binding exists
-# (npm v11+ blocks install scripts by default; missing binding causes
-# "Could not locate the bindings file" at runtime, especially after a
-# Node.js upgrade which invalidates prebuilt binaries.)
-if [ ! -f "node_modules/better-sqlite3/build/Release/better_sqlite3.node" ]; then
+# v13+ ships version-independent N-API prebuilds in prebuilds/*.node (no install
+# script needed). Older v11 builds land in build/Release/. A missing binding
+# causes "Could not locate the bindings file" or Node 24 ObjectWrap aborts.
+if [ ! -f "node_modules/better-sqlite3/build/Release/better_sqlite3.node" ] && \
+   ! compgen -G "node_modules/better-sqlite3/prebuilds/*.node" >/dev/null; then
   echo "🔧 Native binding for better-sqlite3 missing — building..."
   if npm install-scripts ls >/dev/null 2>&1; then
     npm install-scripts approve better-sqlite3 esbuild >/dev/null 2>&1 || true
