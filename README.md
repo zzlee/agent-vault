@@ -12,7 +12,7 @@
 - 🌐 **Git-Native Multi-Machine Vault**: Collision-free machine naming ensures effortless cross-machine collaboration without Git merge conflicts.
 - ⚡ **Local High-Performance FTS5 Engine**: Local SQLite with Full-Text Search enables sub-millisecond querying across tens of thousands of messages.
 - 🔒 **Automated Secret Sanitization**: Redacts sensitive API keys (OpenAI, Anthropic, Google, AWS, GitHub) and Bearer tokens before writing to Git.
-- 🔌 **Streamable HTTP MCP Server (SSE)**: Built-in Model Context Protocol server exposing `vault_search`, `vault_list`, and `vault_get_session` tools to any AI assistant.
+- 🔌 **Streamable HTTP MCP Server (SSE)**: Built-in Model Context Protocol server exposing 6 tools (`vault_search`, `vault_get_session`, `vault_list_workspaces`, `vault_list_sessions`, `vault_get_stats`, `vault_sync`) and the `recall_solution` prompt to any AI assistant.
 - 📝 **Flexible Export**: View sessions in rich terminal color, export to clean GitHub Flavored Markdown, or dump raw JSON.
 
 ---
@@ -22,7 +22,7 @@
 | Agent | Default Storage Location | Format | Extraction Details |
 | :--- | :--- | :--- | :--- |
 | **pi coding agent** | `~/.pi/agent/sessions/--<workspace>--/*.jsonl` | JSON Lines (`v3`) | Streams lines using Node `readline`. Parses first `session` turn for metadata and subsequent `message` turns for user/assistant roles and tool calls. |
-| **opencode** | `~/.local/share/opencode/opencode.db` | SQLite (Drizzle ORM) | Read-only connection querying `session`, `message`, and `part` tables. Combines message parts and associates directory workspaces. |
+| **opencode** | `~/.local/share/opencode/opencode.db` | SQLite (Drizzle ORM) | Read-only connection. Uses v2 tables (`session_v2` + `session_message`) first, with legacy `session`/`message`/`part` tables as fallback. Combines message parts and associates directory workspaces. |
 | **agy (Antigravity)** | `~/.gemini/antigravity-cli/` | SQLite + JSONL | Queries `conversation_summaries.db` for session index, then parses `brain/<id>/.system_generated/logs/transcript.jsonl` for turn-by-turn history. |
 | **freebuff (Manicode)** | `~/.config/manicode/projects/<project>/chats/` | JSON | Reads `chat-messages.json` (user/assistant blocks & tool calls), `chat-meta.json` (title & counts), and `run-state.json` (workspace). |
 | **hermes (Nous Research)** | `~/.hermes/state.db` | SQLite / JSONL | Reads `sessions` and `messages` tables via dynamic PRAGMA inspection; supports profile paths (`profiles/*/state.db`) and fallback JSONL transcripts. |
@@ -35,28 +35,67 @@ You can customize search locations or machine identities via environment variabl
 | Variable | Description | Default |
 | :--- | :--- | :--- |
 | `AGENT_VAULT_MACHINE_NAME` | Custom human-readable alias for this machine | System hostname |
-| `AGENT_VAULT_DIR` | Custom path to the vault data repository (takes precedence over auto-detection) | Auto-detected from the current working directory or package location |
+| `AGENT_VAULT_DIR` | Custom path to the vault data repository (highest priority: `AGENT_VAULT_DIR` > `cwd` vault > `~/.config/agent-vault/config.json` > package directory) | Auto-detected |
 | `MANICODE_DIR` / `FREEBUFF_DIR` | Custom directory for Freebuff / Manicode data | `~/.config/manicode` |
 | `HERMES_HOME` | Custom home directory for Nous Hermes Agent | `~/.hermes` |
 | `CODEX_HOME` | Custom home directory for OpenAI Codex CLI | `~/.codex` |
+
+### Installer Options (`install.sh`)
+
+| Variable | Description | Default |
+| :--- | :--- | :--- |
+| `AGENT_VAULT_HOME` | Standalone installation root directory | `${XDG_DATA_HOME:-~/.local/share}/agent-vault` |
+| `AGENT_VAULT_BIN_DIR` | Directory where the `agent-vault` wrapper binary is placed | `~/.local/bin` |
+| `AGENT_VAULT_HOST` | Host bound by the registered `agent-vault.service` | `127.0.0.1` |
+| `AGENT_VAULT_PORT` | Port bound by the registered `agent-vault.service` | `3000` |
+| `AGENT_VAULT_NO_SERVICE` | Set to `1` to skip registering/starting the `systemd --user` service | `0` |
+| `AGENT_VAULT_REF` | Git branch or tag ref to install | `main` |
+| `AGENT_VAULT_VERSION` | Specific release tag (e.g. `v1.2.0` or `latest`) to install | _(unset)_ |
 
 ---
 
 ## 🚀 Quickstart
 
-### 1. Fresh Clone Setup
+### 1. One-Line Install (Recommended)
 
-On any machine:
+Install `agent-vault` standalone into `~/.local/share/agent-vault/app`, link the CLI at `~/.local/bin/agent-vault`, and (on Linux with `systemd --user`) automatically register and start `agent-vault.service`:
 
 ```bash
-git clone <your-agent-vault-repo-url> conv-hist
-cd conv-hist
+curl -fsSL https://raw.githubusercontent.com/zzlee/agent-vault/main/install.sh | sh
+```
+
+To skip registering the background service:
+
+```bash
+AGENT_VAULT_NO_SERVICE=1 curl -fsSL https://raw.githubusercontent.com/zzlee/agent-vault/main/install.sh | sh
+```
+
+### 2. Initialize or Point to Your Data Repository
+
+```bash
+# Option A: Create a new standard data repository at ~/agent-vault-data and configure it
+agent-vault init
+
+# Option B: Point agent-vault to an existing data repository
+agent-vault repo ~/path/to/agent-vault-data
+
+# If the systemd service is running, restart it to pick up the new data repository
+systemctl --user restart agent-vault
+```
+
+### 3. Alternative: Fresh Clone / Development Setup
+
+If you are developing `agent-vault` locally:
+
+```bash
+git clone https://github.com/zzlee/agent-vault.git
+cd agent-vault
 ./scripts/init.sh
 ```
 
-`init.sh` automatically installs dependencies, builds the TypeScript project into `dist/`, and links the `agent-vault` binary globally.
+`scripts/init.sh` installs dependencies, builds the TypeScript project into `dist/`, and links the `agent-vault` binary globally via `npm link`.
 
-### 2. Verify Your Environment
+### 4. Verify Your Environment
 
 Run `agent-vault doctor` to verify system health and detect installed agents:
 
@@ -68,29 +107,40 @@ Output:
 ```text
 🩺 Agent Vault System & Adapter Diagnostic
 
-OS:         Linux 7.0.0-31-generic (x64)
-Node:       v24.15.0
+OS:         Linux 7.0.0-44-generic (x64)
+Node:       v24.16.0
 Machine ID: my-thinkpad-7ca7
 Machine:    my-thinkpad (hostname: my-thinkpad)
 
 1. Pi Coding Agent:
    ✓ Path found: /home/user/.pi/agent/sessions
-   ✓ Found 173 session files across 16 workspaces.
+   ✓ Format version detected: v3
+   ✓ Found 158 session files across 27 workspaces.
 
 2. OpenCode:
    ✓ Database found: /home/user/.local/share/opencode/opencode.db
-   ✓ Found 141 sessions in database.
+   ✓ Schema: v2 format detected (session_v2 + session_message)
+   ✓ Found 183 sessions / 8568 messages in database.
 
 3. Agy (Antigravity CLI):
    ✓ Summaries DB found: /home/user/.gemini/antigravity-cli/conversation_summaries.db
-   ✓ Found 83 conversation summaries.
+   ✓ Found 50 conversation summaries.
+   ✓ Brain directory with detailed transcripts present.
 
 4. Freebuff (Codebuff AI / Manicode):
    ✓ Projects directory found: /home/user/.config/manicode/projects
-   ✓ Found 5 session(s) across 2 project(s).
+   ✓ Format: JSON (chat-messages.json + chat-meta.json)
+   ✓ Found 2 session(s) across 4 project(s).
 
 5. Hermes Agent (Nous Research):
-   ○ Not detected at /home/user/.hermes
+   ✓ Database found: /home/user/.hermes/state.db
+   ✓ Found 296 sessions in state.db.
+
+6. OpenAI Codex CLI:
+   ✓ Sessions directory found: /home/user/.codex/sessions
+   ✓ Format: JSON Lines rollout files (rollout-*.jsonl)
+   ✓ Found 7 rollout session file(s).
+   ✓ State database detected: state_5.sqlite
 
 All active agents are compatible with current agent-vault adapters.
 ```
@@ -98,6 +148,52 @@ All active agents are compatible with current agent-vault adapters.
 ---
 
 ## 📖 CLI Usage Reference
+
+### `agent-vault init [target-dir]`
+Creates a standard `agent-vault-data` Git repository (default: `~/agent-vault-data`) with skeleton directories for all 6 agents, `.agentvault`, `.gitignore`, `package.json`, `README.md`, and `scripts/setup.sh`, persists the path in `~/.config/agent-vault/config.json`, and builds the local SQLite FTS5 index.
+
+```bash
+# Create an empty standard repository at ~/agent-vault-data
+agent-vault init
+
+# Create at a custom path and configure a Git remote
+agent-vault init ~/my-vault-data --remote git@github.com:<user>/agent-vault-data.git
+
+# Migrate existing sessions from the current active vault
+agent-vault init --migrate
+
+# Skip git init or initial reindex
+agent-vault init --no-git --no-reindex
+```
+
+---
+
+### `agent-vault repo [path]`
+Displays or updates the global data repository path stored in `~/.config/agent-vault/config.json`.
+
+```bash
+# Show configured repo and effective vault root
+agent-vault repo
+
+# Point agent-vault to an existing data repository
+agent-vault repo ~/agent-vault-data
+```
+
+---
+
+### `agent-vault update`
+Upgrades a standalone `install.sh` installation to the latest version (and updates/restarts `agent-vault.service` when `systemd --user` is available). If running from a local Git development checkout, it prints the equivalent `git pull && npm install && npm run build && npm link` command instead of overwriting the working tree.
+
+```bash
+# Upgrade to latest main
+agent-vault update
+
+# Install a specific release tag or branch/tag ref
+agent-vault update --release v1.2.0
+agent-vault update --ref main
+```
+
+---
 
 ### `agent-vault sync`
 Extracts and normalizes local conversation histories from all available agents into `data/sessions/` and indexes them into SQLite FTS5.
@@ -111,9 +207,12 @@ agent-vault sync --dry-run
 agent-vault sync -d
 agent-vault sync -a freebuff -d
 
-# Sync only a specific agent (pi, opencode, agy, freebuff, hermes)
+# Sync only a specific agent (pi, opencode, agy, freebuff, hermes, codex)
 agent-vault sync -a freebuff
 agent-vault sync --agent pi
+
+# Force re-collecting all sessions regardless of modification timestamp
+agent-vault sync -f
 ```
 
 ---
@@ -125,10 +224,11 @@ Performs instantaneous Full-Text Search across message bodies, titles, and works
 # Search for keywords across all sessions
 agent-vault search "docker compose"
 
-# Filter by message role (user, assistant, tool)
+# Filter by message role (user, assistant, tool, thinking)
 agent-vault search "git push" -r user          # Search only what you (user) asked
 agent-vault search "syntax error" -r assistant # Search assistant explanations
 agent-vault search "exit code 1" -r tool       # Search terminal/tool outputs
+agent-vault search "complexity" -r thinking    # Search reasoning traces
 
 # Filter by agent
 agent-vault search "error" -a opencode
@@ -139,6 +239,9 @@ agent-vault search "bug fix" -m thinkpad
 
 # Filter by workspace directory
 agent-vault search "version" -w gridsight
+
+# Filter by date range and export interactive HTML
+agent-vault search "deploy" --since 2026-01-01 --until 2026-12-31 --html results.html
 
 # Limit number of results (default: 20)
 agent-vault search "refactor" -l 10
@@ -173,8 +276,9 @@ Inspects or exports the full message transcript of a specific session.
 # View human-friendly colored transcript in terminal
 agent-vault show freebuff_my-thinkpad-7ca7_gridsight__2026-08-31T04-52-41.015Z
 
-# Filter transcript by role (e.g. only view user prompts trajectory)
+# Filter transcript by role (user, assistant, tool, thinking)
 agent-vault show <session-id> -r user
+agent-vault show <session-id> -r thinking
 
 # Hide tool execution outputs to view a clean conversational dialog
 agent-vault show <session-id> --no-tools
@@ -285,6 +389,27 @@ agent-vault serve --port 3847 --host 0.0.0.0
 - **High-Speed REST API**: `GET http://127.0.0.1:3000/api/search?q=...`
 - **Health Check**: `GET http://127.0.0.1:3000/health`
 
+#### MCP Tools
+| Tool | Description |
+| :--- | :--- |
+| `vault_search` | Full-text search across agents, machines, roles, workspaces, and date ranges (SQLite FTS5, deduplicated per session). |
+| `vault_get_session` | Retrieve turn-by-turn messages for an exact or unique partial/native session ID (with optional `role` and `noTools` filters). |
+| `vault_list_workspaces` | List recorded project workspaces with session counts, active agents, and last updated timestamps. |
+| `vault_list_sessions` | List recent sessions filtered by agent, machine, workspace, and limit. |
+| `vault_get_stats` | Get aggregate session and message counts broken down by agent and machine. |
+| `vault_sync` | Trigger local synchronization from installed AI agents into the vault database. |
+
+Also exposes the `recall_solution` MCP prompt for recalling past troubleshooting steps, architectural decisions, and bug fixes.
+
+#### Background Service Management (`systemd --user`)
+When installed via `install.sh` on Linux with `systemd --user`, `agent-vault.service` is registered and started automatically:
+
+```bash
+systemctl --user status agent-vault
+systemctl --user restart agent-vault
+journalctl --user -u agent-vault -f
+```
+
 ---
 
 ### 📦 Lifecycle Management & Maintenance
@@ -340,14 +465,14 @@ agent-vault vacuum
 ## 🏗️ Architecture & Data Model
 
 ```
-[pi]      [opencode]      [agy]      [freebuff]      [hermes]
-  │           │             │            │               │
-  └───────────┴─────────────┼────────────┴───────────────┘
-                            ▼
-     [Agent Adapters] (Normalization & Redaction)
-                            │
-       ┌────────────────────┴────────────────────┐
-       ▼                                         ▼
+[pi]    [opencode]    [agy]    [freebuff]    [hermes]    [codex]
+  │         │           │          │            │           │
+  └─────────┴───────────┴──────────┼────────────┴───────────┘
+                                   ▼
+            [Agent Adapters] (Normalization & Redaction)
+                                   │
+              ┌────────────────────┴────────────────────┐
+              ▼                                         ▼
 Git Canonical Layer                       Local Search Layer
 data/sessions/<agent>/<session_id>.json   .cache/vault.db (SQLite FTS5)
 (Version-controlled, shared across PCs)   (Ignored in git, local cache)
