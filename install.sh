@@ -9,6 +9,9 @@ AGENT_VAULT_LOCAL_DIR="${AGENT_VAULT_LOCAL_DIR:-}"
 
 AGENT_VAULT_HOME="${AGENT_VAULT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-vault}"
 AGENT_VAULT_BIN_DIR="${AGENT_VAULT_BIN_DIR:-$HOME/.local/bin}"
+AGENT_VAULT_HOST="${AGENT_VAULT_HOST:-127.0.0.1}"
+AGENT_VAULT_PORT="${AGENT_VAULT_PORT:-3000}"
+AGENT_VAULT_NO_SERVICE="${AGENT_VAULT_NO_SERVICE:-0}"
 
 log() {
   printf '[agent-vault] %s\n' "$*"
@@ -225,6 +228,39 @@ log "Installed agent-vault v${INSTALLED_VERSION}"
 log "  App dir: $APP_DIR"
 log "  Binary:  $BIN_PATH"
 
+SERVICE_REGISTERED=0
+if [ "$AGENT_VAULT_NO_SERVICE" != "1" ]; then
+  if [ "$(uname -s)" = "Linux" ] && \
+     command -v systemctl >/dev/null 2>&1 && \
+     systemctl --user show-environment >/dev/null 2>&1; then
+    UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    UNIT_FILE="$UNIT_DIR/agent-vault.service"
+    mkdir -p "$UNIT_DIR"
+    cat > "$UNIT_FILE" <<EOF
+[Unit]
+Description=agent-vault MCP & Web UI Server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${BIN_PATH} serve --host ${AGENT_VAULT_HOST} --port ${AGENT_VAULT_PORT}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable agent-vault.service >/dev/null 2>&1 || true
+    systemctl --user restart agent-vault.service
+    SERVICE_REGISTERED=1
+    log "  Service: agent-vault.service (enabled & started)"
+    log "  URL:     http://${AGENT_VAULT_HOST}:${AGENT_VAULT_PORT}"
+  else
+    log "  Service: skipped (systemd --user not available)"
+  fi
+fi
+
 case ":${PATH}:" in
   *":${AGENT_VAULT_BIN_DIR}:"*) ;;
   *)
@@ -239,5 +275,9 @@ log ""
 log "Next steps:"
 log "  agent-vault init               # Create ~/agent-vault-data and configure it"
 log "  agent-vault repo <path>        # Or point to an existing vault data repo"
+if [ "$SERVICE_REGISTERED" -eq 1 ]; then
+  log "  systemctl --user restart agent-vault  # Restart after changing data repo"
+  log "  journalctl --user -u agent-vault -f   # View service logs"
+fi
 log "  agent-vault doctor             # Verify detected local AI agents"
 log "  agent-vault update             # Upgrade agent-vault in the future"
