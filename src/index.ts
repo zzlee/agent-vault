@@ -15,6 +15,7 @@ import {
   handleVacuum,
 } from './cli/commands.js';
 import { handleDoctor } from './cli/doctor.js';
+import { handleInit, handleRepo, handleUpdate } from './cli/setup.js';
 import type { AgentType } from './core/types.js';
 
 export function createCli(): Command {
@@ -145,6 +146,43 @@ export function createCli(): Command {
     .description('Reclaim unused SQLite database space and defragment FTS5 index')
     .action(async () => {
       await handleVacuum();
+    });
+
+  program
+    .command('init [target-dir]')
+    .description('Create a standard agent-vault-data repository (default: ~/agent-vault-data) and point agent-vault to it')
+    .option('-r, --remote <url>', 'Git remote origin URL')
+    .option('-n, --name <repo-name>', 'Repository name for metadata and README')
+    .option('--migrate', 'Migrate existing sessions from the current vault into the new repository', false)
+    .option('--no-git', 'Skip git init and initial commit')
+    .option('--no-reindex', 'Skip building the initial SQLite FTS5 index')
+    .action(async (targetDir, options) => {
+      await handleInit(targetDir, {
+        remote: options.remote,
+        name: options.name,
+        migrate: options.migrate,
+        git: options.git,
+        reindex: options.reindex,
+      });
+    });
+
+  program
+    .command('repo [path]')
+    .description('Show or update the configured agent-vault data repository path')
+    .action((repoPath) => {
+      handleRepo(repoPath);
+    });
+
+  program
+    .command('update')
+    .description('Upgrade agent-vault to the latest version')
+    .option('--ref <ref>', 'Git branch or tag ref to install')
+    .option('--release <version>', 'Specific release version tag to install (e.g. v1.2.0 or latest)')
+    .action((options) => {
+      handleUpdate({
+        ref: options.ref,
+        version: options.release,
+      });
     });
 
   program

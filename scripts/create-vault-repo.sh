@@ -143,6 +143,7 @@ mkdir -p "$TARGET_DIR/data/sessions/opencode"
 mkdir -p "$TARGET_DIR/data/sessions/agy"
 mkdir -p "$TARGET_DIR/data/sessions/freebuff"
 mkdir -p "$TARGET_DIR/data/sessions/hermes"
+mkdir -p "$TARGET_DIR/data/sessions/codex"
 mkdir -p "$TARGET_DIR/.cache"
 mkdir -p "$TARGET_DIR/scripts"
 
@@ -152,12 +153,13 @@ touch "$TARGET_DIR/data/sessions/opencode/.gitkeep"
 touch "$TARGET_DIR/data/sessions/agy/.gitkeep"
 touch "$TARGET_DIR/data/sessions/freebuff/.gitkeep"
 touch "$TARGET_DIR/data/sessions/hermes/.gitkeep"
+touch "$TARGET_DIR/data/sessions/codex/.gitkeep"
 
 # 4. Migrate existing sessions if requested
 MIGRATED_COUNT=0
 if [ "$MIGRATE_DATA" = true ] && [ -d "$TOOL_ROOT/data/sessions" ]; then
   echo -e "\n📦 ${BOLD}Migrating existing conversation sessions...${RESET}"
-  for agent in pi opencode agy freebuff hermes; do
+  for agent in pi opencode agy freebuff hermes codex; do
     if [ -d "$TOOL_ROOT/data/sessions/$agent" ]; then
       COUNT=$(find "$TOOL_ROOT/data/sessions/$agent" -name "*.json" 2>/dev/null | wc -l || echo 0)
       if [ "$COUNT" -gt 0 ]; then
@@ -278,7 +280,7 @@ chmod +x "$TARGET_DIR/scripts/setup.sh"
 cat << EOF > "$TARGET_DIR/README.md"
 # ${REPO_NAME}
 
-Private cross-machine conversation history data vault for AI coding agents (**pi**, **opencode**, **agy**, **freebuff**, and **hermes**), managed by [agent-vault](https://github.com/zzlee/agent-vault).
+Private cross-machine conversation history data vault for AI coding agents (**pi**, **opencode**, **agy**, **freebuff**, **hermes**, and **codex**), managed by [agent-vault](https://github.com/zzlee/agent-vault).
 
 ---
 

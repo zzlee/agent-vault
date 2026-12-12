@@ -1,12 +1,20 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { getConfiguredVaultRoot } from './config.js';
+
+export function getPackageRoot(): string {
+  const currentFilePath = fileURLToPath(import.meta.url);
+  // currentFilePath is in dist/core/paths.js or src/core/paths.ts -> go up 2 levels
+  return path.resolve(path.dirname(currentFilePath), '..', '..');
+}
 
 /**
  * Resolves the agent-vault root directory reliably:
  * 1. AGENT_VAULT_DIR environment variable (if set)
  * 2. Current working directory if it is an agent-vault repository
- * 3. The package installation directory (where bin/dist lives)
+ * 3. Global config file (~/.config/agent-vault/config.json -> dataRepo)
+ * 4. The package installation directory (where bin/dist lives)
  */
 export function getVaultRoot(): string {
   if (process.env.AGENT_VAULT_DIR && fs.existsSync(process.env.AGENT_VAULT_DIR)) {
@@ -39,11 +47,14 @@ export function getVaultRoot(): string {
     dir = path.dirname(dir);
   }
 
+  // Global configured vault data repository
+  const configuredRoot = getConfiguredVaultRoot();
+  if (configuredRoot) {
+    return configuredRoot;
+  }
+
   // Fallback to the package's own root directory
-  const currentFilePath = fileURLToPath(import.meta.url);
-  // currentFilePath is in dist/core/paths.js or src/core/paths.ts -> go up 2 levels
-  const packageRoot = path.resolve(path.dirname(currentFilePath), '..', '..');
-  return packageRoot;
+  return getPackageRoot();
 }
 
 export function getDataDir(): string {
