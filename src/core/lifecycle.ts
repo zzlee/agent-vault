@@ -3,7 +3,7 @@ import path from 'node:path';
 import fg from 'fast-glob';
 import type { VaultDB } from './db.js';
 import type { NormalizedSession, AgentType } from './types.js';
-import { getDataDir, getDbPath } from './paths.js';
+import { getDataDir } from './paths.js';
 import { writeJsonAtomic } from './atomic-json.js';
 
 export interface ArchiveOptions {
@@ -325,7 +325,7 @@ export class LifecycleManager {
    * Runs SQLite VACUUM to reclaim disk space and defragment FTS5 index.
    */
   public vacuum(): VacuumResult {
-    const dbPath = getDbPath();
+    const dbPath = this.db.getPath();
     const beforeBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
 
     this.db.vacuum();

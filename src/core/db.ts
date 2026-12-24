@@ -13,6 +13,7 @@ import { getDbPath } from './paths.js';
 
 export class VaultDB {
   private db: DatabaseType;
+  private readonly dbPath: string;
   private upsertSessionStmt?: Statement;
   private insertSessionStmt?: Statement;
   private deleteMessagesStmt?: Statement;
@@ -22,6 +23,7 @@ export class VaultDB {
 
   constructor(dbPath?: string, options?: { readonly?: boolean }) {
     const finalPath = dbPath || getDbPath();
+    this.dbPath = finalPath;
     const readonly = options?.readonly ?? false;
     if (!readonly) {
       fs.mkdirSync(path.dirname(finalPath), { recursive: true });
@@ -921,6 +923,10 @@ export class VaultDB {
       agents,
       machines,
     };
+  }
+
+  public getPath(): string {
+    return this.dbPath;
   }
 
   public close(): void {

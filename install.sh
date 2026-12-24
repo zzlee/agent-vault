@@ -47,7 +47,7 @@ download_file() {
 node_major_ok() {
   bin="$1"
   [ -n "$bin" ] && [ -x "$bin" ] || return 1
-  "$bin" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' >/dev/null 2>&1
+  "$bin" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' >/dev/null 2>&1
 }
 
 NODE_BIN="${AGENT_VAULT_NODE_BIN:-}"
@@ -56,7 +56,7 @@ if ! node_major_ok "$NODE_BIN"; then
   if node_major_ok "$sys_node"; then
     NODE_BIN="$sys_node"
   else
-    fail "Node.js (>= 20) is required. Please install Node.js 20+ and re-run this installer."
+    fail "Node.js (>= 22) is required. Please install Node.js 22+ and re-run this installer."
   fi
 fi
 
