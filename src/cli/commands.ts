@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
 import os from 'node:os';
 import pc from 'picocolors';
 import { VaultDB } from '../core/db.js';
@@ -14,9 +13,9 @@ import {
   formatSyncDryRun,
 } from './formatters.js';
 import { formatSearchHtml } from './html-export.js';
-import { getVaultRoot, getDataDir, getArchiveDir } from '../core/paths.js';
+import { getVaultRoot, getDataDir, getArchiveDir, getDbPath } from '../core/paths.js';
 import { inspectArchiveConflicts } from '../core/archive-conflicts.js';
-import { pushVaultData } from './git-sync.js';
+import { pullVaultWithReindex, pushVaultData } from './git-sync.js';
 
 export async function handleSync(options: { agent?: AgentType; dryRun?: boolean; force?: boolean } = {}): Promise<void> {
   const db = new VaultDB();
@@ -248,9 +247,11 @@ export async function handlePull(): Promise<void> {
   console.log(pc.cyan('📥 Pulling updates from Git remote repository...'));
   const vaultRoot = getVaultRoot();
   try {
-    execSync('git pull', { cwd: vaultRoot, stdio: 'inherit' });
-    await handleReindex();
-    console.log(pc.green('✓ Pull and re-index completed successfully!'));
+    await pullVaultWithReindex({
+      vaultRoot,
+      dbPath: getDbPath(),
+      reindex: handleReindex,
+    });
   } catch (err: any) {
     console.error(pc.red(`Pull failed: ${err.message}`));
     process.exit(1);
