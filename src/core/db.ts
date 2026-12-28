@@ -933,3 +933,41 @@ export class VaultDB {
     this.db.close();
   }
 }
+
+/**
+ * Checks whether the local SQLite index exists, passes SQLite quick_check,
+ * and contains the core schema tables/views without creating or mutating the file.
+ */
+export function isVaultDbHealthy(dbPath: string = getDbPath()): boolean {
+  if (!fs.existsSync(dbPath)) {
+    return false;
+  }
+  let db: DatabaseType | undefined;
+  try {
+    const stat = fs.statSync(dbPath);
+    if (!stat.isFile() || stat.size === 0) {
+      return false;
+    }
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 10000 });
+    db.pragma('busy_timeout = 10000');
+    db.pragma('query_only = ON');
+
+    const quickCheck = db.pragma('quick_check', { simple: true });
+    if (quickCheck !== 'ok') {
+      return false;
+    }
+
+    db.prepare('SELECT 1 FROM sessions LIMIT 1').get();
+    db.prepare('SELECT 1 FROM messages LIMIT 1').get();
+    db.prepare('SELECT 1 FROM search_fts LIMIT 1').get();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors on a corrupted database handle.
+    }
+  }
+}
