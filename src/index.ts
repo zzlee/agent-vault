@@ -1,4 +1,6 @@
 import { Command } from 'commander';
+import { createRequire } from 'node:module';
+const pkg = createRequire(import.meta.url)('../package.json') as { version: string };
 import {
   handleSync,
   handleList,
@@ -24,7 +26,7 @@ export function createCli(): Command {
   program
     .name('agent-vault')
     .description('Unified conversation history aggregator, search engine, and cross-machine vault for AI agents')
-    .version('1.2.0');
+    .version(pkg.version);
 
   program
     .command('sync')
