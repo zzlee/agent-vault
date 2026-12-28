@@ -464,6 +464,10 @@ export async function startMcpHttpServer(options: McpServerOptions = {}): Promis
     res.end(JSON.stringify({ error: 'Not Found' }));
   });
 
+  httpServer.on('close', () => {
+    webDb.close();
+  });
+
   return new Promise((resolve) => {
     httpServer.listen(port, host, () => {
       console.log(pc.bold(pc.cyan('🛡️  Agent Vault Server Started!')));

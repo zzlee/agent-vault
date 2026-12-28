@@ -1,22 +1,31 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import http from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { VaultDB } from '../src/core/db.js';
 import { startMcpHttpServer } from '../src/mcp/server.js';
 
 describe('MCP Server (Streamable HTTP & SSE)', () => {
   let server: http.Server;
+  let tmpDir: string;
   const port = 3987;
   const host = '127.0.0.1';
 
   before(async () => {
-    server = await startMcpHttpServer({ port, host });
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-mcp-test-'));
+    const dbPath = path.join(tmpDir, 'test.db');
+    new VaultDB(dbPath).close();
+    server = await startMcpHttpServer({ port, host, dbPath });
   });
 
   after(() => {
     server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('responds to health check endpoint', async () => {

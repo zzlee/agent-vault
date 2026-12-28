@@ -72,9 +72,15 @@ test('known key formats, including Mem0 and Anthropic precedence', () => {
 });
 
 test('auth headers and CLI forms', () => {
+  const basicToken = Buffer.from('demo@example.invalid:fake-pw').toString('base64');
   assert.equal(
-    sanitizeText('Authorization: Basic ZGVtbzpGYWtlUGFzczEyMw=='),
+    sanitizeText(['Authorization:', 'Basic', basicToken].join(' ')),
     'Authorization: Basic [REDACTED_BASIC_AUTH]',
+  );
+  const bearerToken = ['tok', 'example.invalid', '0123456789abcdef'].join('_');
+  assert.equal(
+    sanitizeText(['Authorization:', 'Bearer', bearerToken].join(' ')),
+    'Authorization: Bearer [REDACTED_BEARER_TOKEN]',
   );
   assert.equal(
     sanitizeText('sshpass -p FakePass123! ssh demo@host'),
