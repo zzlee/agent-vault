@@ -18,6 +18,15 @@ interface CodexThreadMeta {
   updatedAt?: string;
 }
 
+const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
+
+function normalizeTimestamp(value: unknown): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toISOString();
+}
+
 export class CodexAdapter implements AgentAdapter {
   readonly name = 'codex' as const;
   private codexDir: string;
@@ -45,10 +54,12 @@ export class CodexAdapter implements AgentAdapter {
     let files: string[] = [];
     try {
       if (fs.existsSync(this.sessionsDir)) {
-        files = await fg('**/*.jsonl', {
-          cwd: this.sessionsDir,
-          absolute: true,
-        });
+        files = (
+          await fg('**/*.jsonl', {
+            cwd: this.sessionsDir,
+            absolute: true,
+          })
+        ).sort();
       }
     } catch {
       // ignore glob errors
@@ -204,8 +215,10 @@ export class CodexAdapter implements AgentAdapter {
 
     let nativeId = inferredNativeId;
     let workspace = threadMeta?.cwd || '';
-    let createdAt = threadMeta?.createdAt || '';
-    let updatedAt = threadMeta?.updatedAt || '';
+    let createdAt = '';
+    let updatedAt = '';
+    let firstEventTs = '';
+    let lastEventTs = '';
     let fallbackTitle = threadMeta?.title || '';
 
     const messages: NormalizedMessage[] = [];
@@ -220,16 +233,19 @@ export class CodexAdapter implements AgentAdapter {
         const item = JSON.parse(line);
         const type = item.type;
         const payload = item.payload;
-        const ts = item.timestamp ? new Date(item.timestamp).toISOString() : undefined;
-        if (ts) updatedAt = ts;
+        const ts = normalizeTimestamp(item.timestamp);
+        if (ts) {
+          if (!firstEventTs) firstEventTs = ts;
+          lastEventTs = ts;
+        }
 
         // Line 0 metadata: session_meta
         if (type === 'session_meta' && typeof payload === 'object' && payload !== null) {
           if (payload.id) nativeId = payload.id;
           if (payload.cwd && !workspace) workspace = payload.cwd;
-          if (payload.timestamp && !createdAt) {
-            createdAt = new Date(payload.timestamp).toISOString();
-            if (!updatedAt) updatedAt = createdAt;
+          const metaTs = normalizeTimestamp(payload.timestamp) ?? ts;
+          if (metaTs && !createdAt) {
+            createdAt = metaTs;
           }
           continue;
         }
@@ -401,16 +417,18 @@ export class CodexAdapter implements AgentAdapter {
 
     if (messages.length === 0) return null;
 
-    if (!createdAt && messages[0]?.timestamp) {
-      createdAt = messages[0].timestamp;
-    }
-    if (!updatedAt && messages[messages.length - 1]?.timestamp) {
-      updatedAt = messages[messages.length - 1].timestamp!;
-    }
+    const hasRolloutCreated = Boolean(createdAt || messages[0]?.timestamp || firstEventTs);
     if (!createdAt) {
-      const stat = fs.statSync(filePath);
-      createdAt = stat.birthtime.toISOString();
-      updatedAt = stat.mtime.toISOString();
+      createdAt = messages[0]?.timestamp || firstEventTs || threadMeta?.createdAt || EPOCH_ISO;
+    }
+
+    const lastRolloutTs = lastEventTs || messages[messages.length - 1]?.timestamp;
+    if (lastRolloutTs) {
+      updatedAt = lastRolloutTs;
+    } else if (hasRolloutCreated) {
+      updatedAt = createdAt;
+    } else {
+      updatedAt = threadMeta?.updatedAt || createdAt;
     }
 
     const title = sanitizeText(fallbackTitle || `Session ${nativeId.slice(0, 8)}`);

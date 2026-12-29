@@ -227,4 +227,171 @@ describe('CodexAdapter', () => {
     assert.equal(skipped.messages.length, 5); // placeholder array length
     assert.equal(skipped.session.title, '');   // lightweight placeholder
   });
+
+  it('produces identical timestamps across repeated parses even when file mtime changes', async () => {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-vault-codex-repeat-'));
+    try {
+      const isolatedSessionsDir = path.join(isolatedDir, 'sessions', '2026', '12', '01');
+      fs.mkdirSync(isolatedSessionsDir, { recursive: true });
+
+      const threadId = '01a22fb2-7594-7611-a4cd-e0cd2bc55c54';
+      const rolloutPath = path.join(isolatedSessionsDir, `rollout-2026-12-01T04-57-03-${threadId}.jsonl`);
+      const lines = [
+        JSON.stringify({
+          type: 'session_meta',
+          timestamp: '2026-12-01T04:57:03.785Z',
+          payload: {
+            id: threadId,
+            cwd: '/workspace/project',
+            timestamp: '2026-12-01T04:57:03.785Z',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-01T04:57:03.806Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'First response' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-01T05:05:47.049Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Final response' }],
+          },
+        }),
+      ];
+      fs.writeFileSync(rolloutPath, lines.join('\n'), 'utf-8');
+
+      const adapter = new CodexAdapter(isolatedDir);
+      const firstRun = await adapter.collect({ force: true });
+
+      // Touch file mtime/atime to simulate filesystem timestamp drift between syncs
+      const future = new Date('2026-12-29T12:00:00.000Z');
+      fs.utimesSync(rolloutPath, future, future);
+
+      const secondRun = await adapter.collect({ force: true });
+      assert.deepEqual(secondRun, firstRun);
+      assert.equal(secondRun[0].session.created_at, '2026-12-01T04:57:03.785Z');
+      assert.equal(secondRun[0].session.updated_at, '2026-12-01T05:05:47.049Z');
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps rollout timestamps identical whether state_5.sqlite thread exists or not', async () => {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-vault-codex-sqlite-ts-'));
+    try {
+      const isolatedSessionsDir = path.join(isolatedDir, 'sessions', '2026', '12', '01');
+      fs.mkdirSync(isolatedSessionsDir, { recursive: true });
+
+      const threadId = '01a22fb2-7594-7611-a4cd-e0cd2bc55c55';
+      const rolloutPath = path.join(isolatedSessionsDir, `rollout-2026-12-01T04-57-03-${threadId}.jsonl`);
+      const lines = [
+        JSON.stringify({
+          type: 'session_meta',
+          timestamp: '2026-12-01T04:57:03.785Z',
+          payload: {
+            id: threadId,
+            cwd: '/workspace/project',
+            timestamp: '2026-12-01T04:57:03.785Z',
+          },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-01T04:57:04.100Z',
+          payload: {
+            type: 'user_message',
+            message: 'Check stability',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: '2026-12-01T05:05:47.049Z',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Done' }],
+          },
+        }),
+      ];
+      fs.writeFileSync(rolloutPath, lines.join('\n'), 'utf-8');
+
+      // 1. Parse without state_5.sqlite
+      const withoutSqlite = await new CodexAdapter(isolatedDir).collect();
+      assert.equal(withoutSqlite.length, 1);
+
+      // 2. Add state_5.sqlite with drifted created_at_ms / updated_at_ms
+      const dbPath = path.join(isolatedDir, 'state_5.sqlite');
+      const db = new Database(dbPath);
+      db.exec(`
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY,
+          rollout_path TEXT,
+          cwd TEXT,
+          title TEXT,
+          first_user_message TEXT,
+          created_at INTEGER,
+          updated_at INTEGER,
+          created_at_ms INTEGER,
+          updated_at_ms INTEGER
+        );
+      `);
+      db.prepare(`
+        INSERT INTO threads (id, rollout_path, cwd, created_at_ms, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        threadId,
+        rolloutPath,
+        '/workspace/project',
+        Date.parse('2026-12-01T04:57:08.113Z'),
+        Date.parse('2026-12-01T05:05:52.999Z')
+      );
+      db.close();
+
+      const withSqlite = await new CodexAdapter(isolatedDir).collect();
+      assert.deepEqual(withSqlite, withoutSqlite);
+      assert.equal(withSqlite[0].session.created_at, '2026-12-01T04:57:03.785Z');
+      assert.equal(withSqlite[0].session.updated_at, '2026-12-01T05:05:47.049Z');
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('never leaks file mtime or birthtime into output when rollout has no timestamps', async () => {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-vault-codex-notimestamp-'));
+    try {
+      const isolatedSessionsDir = path.join(isolatedDir, 'sessions', '2026', '12', '01');
+      fs.mkdirSync(isolatedSessionsDir, { recursive: true });
+
+      const threadId = '01a22fb2-7594-7611-a4cd-e0cd2bc55c56';
+      const rolloutPath = path.join(isolatedSessionsDir, `rollout-2026-12-01T04-57-03-${threadId}.jsonl`);
+      const lines = [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: threadId, cwd: '/workspace/no-ts' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          payload: { type: 'user_message', message: 'No timestamp message' },
+        }),
+      ];
+      fs.writeFileSync(rolloutPath, lines.join('\n'), 'utf-8');
+
+      const firstRun = await new CodexAdapter(isolatedDir).collect();
+      const future = new Date('2026-12-30T00:00:00.000Z');
+      fs.utimesSync(rolloutPath, future, future);
+      const secondRun = await new CodexAdapter(isolatedDir).collect();
+
+      assert.deepEqual(secondRun, firstRun);
+      assert.equal(secondRun[0].session.created_at, '1970-01-01T00:00:00.000Z');
+      assert.equal(secondRun[0].session.updated_at, '1970-01-01T00:00:00.000Z');
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
 });
